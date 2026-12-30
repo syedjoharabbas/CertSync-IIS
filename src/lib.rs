@@ -10,6 +10,7 @@ pub mod pfx;
 pub mod ps;
 pub mod requests;
 pub mod secret;
+pub mod service;
 pub mod sources;
 pub mod util;
 pub mod web;
