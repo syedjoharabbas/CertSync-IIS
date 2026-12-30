@@ -12,6 +12,7 @@ pub mod requests;
 pub mod secret;
 pub mod sources;
 pub mod util;
+pub mod web;
 
 /// Executable name of the command-line tool and service, next to the desktop app.
 pub const CLI_EXE: &str = "certsync.exe";
