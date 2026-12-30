@@ -3,6 +3,7 @@ pub mod iis;
 pub mod keys;
 pub mod pfx;
 pub mod ps;
+pub mod requests;
 pub mod secret;
 pub mod util;
 
