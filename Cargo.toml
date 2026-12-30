@@ -1,0 +1,22 @@
+[package]
+name = "certsync"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight certificate sync and expiry monitor for IIS"
+license = "Apache-2.0"
+repository = "https://github.com/syedjoharabbas/CertSync-IIS"
+readme = "README.md"
+keywords = ["iis", "certificates", "tls", "windows", "ssl"]
+categories = ["command-line-utilities", "cryptography"]
+
+[lib]
+name = "certsync"
+path = "src/lib.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

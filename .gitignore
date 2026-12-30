@@ -1,0 +1,7 @@
+/target
+*.pfx
+*.p12
+*.password
+*.key
+.vs/
+.vscode/
