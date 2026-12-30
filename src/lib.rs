@@ -1,3 +1,4 @@
+pub mod acme;
 pub mod alerts;
 pub mod config;
 pub mod history;
@@ -8,6 +9,7 @@ pub mod pfx;
 pub mod ps;
 pub mod requests;
 pub mod secret;
+pub mod sources;
 pub mod util;
 
 /// Executable name of the command-line tool and service, next to the desktop app.
