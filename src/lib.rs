@@ -1,5 +1,7 @@
 pub mod config;
 pub mod iis;
+pub mod keys;
+pub mod pfx;
 pub mod ps;
 pub mod secret;
 pub mod util;
