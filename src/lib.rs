@@ -1,4 +1,5 @@
 pub mod config;
+pub mod ps;
 pub mod secret;
 pub mod util;
 
