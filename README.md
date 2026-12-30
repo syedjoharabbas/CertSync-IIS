@@ -1,0 +1,666 @@
+# CertSync IIS
+
+**A lightweight certificate syncer and expiry monitor for Microsoft IIS, written in Rust.**
+
+CertSync IIS keeps track of every HTTPS binding on your IIS servers, warns you before certificates expire, and (when you ask it to) moves bindings onto renewed certificates safely: it backs up the IIS configuration first, checks that the site really serves the new certificate afterwards, and rolls back on its own if it doesn't.
+
+It is two small Windows executables with no runtime to install: a native desktop app and a command-line tool that also runs as a Windows service.
+
+[![CI](https://github.com/syedjoharabbas/CertSync-IIS/actions/workflows/ci.yml/badge.svg)](https://github.com/syedjoharabbas/CertSync-IIS/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/syedjoharabbas/CertSync-IIS)](https://github.com/syedjoharabbas/CertSync-IIS/releases)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+---
+
+## Contents
+
+- [Why](#why)
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Install](#install)
+- [First run](#first-run)
+- [The desktop app](#the-desktop-app)
+- [Certificate sources](#certificate-sources)
+- [The Inbox: certificates you receive as files](#the-inbox-certificates-you-receive-as-files)
+- [Syncing](#syncing)
+- [Safety: verification, backups and rollback](#safety-verification-backups-and-rollback)
+- [Scheduling and automatic sync](#scheduling-and-automatic-sync)
+- [Alerts](#alerts)
+- [Managing remote servers (WinRM)](#managing-remote-servers-winrm)
+- [Standalone or Windows service](#standalone-or-windows-service)
+- [Command line](#command-line)
+- [Configuration reference](#configuration-reference)
+- [Data folder](#data-folder)
+- [Security model](#security-model)
+- [FAQ and troubleshooting](#faq-and-troubleshooting)
+- [Building from source](#building-from-source)
+- [Releasing](#releasing)
+- [Project layout](#project-layout)
+- [License](#license)
+
+---
+
+## Why
+
+Renewing an IIS certificate by hand means importing a PFX on every server, then opening every site, every binding, and picking the new certificate from a list where several entries share the same name. It's easy to miss a binding on a non-standard port, and nobody notices until that site expires.
+
+CertSync IIS does the boring parts:
+
+- It **finds** every HTTPS binding on every server and shows which certificate each one uses and when it expires.
+- It **warns** you in advance, in the app and through email, Teams, Slack, a webhook or the Windows Event Log.
+- It **pairs** the files you receive (PFX, CRT + KEY, P7B, ZIP, …) with their private keys automatically.
+- It **switches** every binding the new certificate covers, on every server, in one reviewed step, and proves the change worked.
+
+## Features
+
+**Monitoring**
+- Inventory of every HTTPS binding across all servers: site, binding, host name, certificate, thumbprint and expiry date.
+- Warning and critical thresholds (30 and 7 days by default).
+- Checks of extra TLS endpoints that aren't IIS bindings (a load balancer, an appliance, another web server).
+- Alerts when a server is unreachable, or a binding points at a certificate that's missing from the store.
+- Optional alerts for expiring certificates that no binding uses.
+
+**Certificate intake**
+- Accepts `.pfx`/`.p12`, `.crt`/`.cer`/`.pem` (PEM or DER), `.p7b`/`.p7c`, `.key` (PKCS#8, PKCS#1, SEC1 and encrypted PKCS#8) and `.zip` downloads containing any of them.
+- Matches each certificate with its private key by comparing public keys, so file names don't matter.
+- Builds the full chain from intermediates found alongside it.
+- Optional CSR generation (RSA 2048/3072/4096 or ECDSA P-256/P-384) for teams that order certificates themselves.
+
+**Sync**
+- Four certificate sources: none (monitor only), certificate folder / Inbox, ACME (Let's Encrypt or any RFC 8555 CA), and a master IIS server.
+- Optional reuse of newer certificates that are already installed on a server.
+- Wildcard-aware matching that never downgrades a binding to a certificate expiring sooner.
+- A per-server list of the sites a sync may change.
+- A review dialog that shows every planned change before anything happens, with per-binding checkboxes.
+- A dry-run mode.
+
+**Safety**
+- An IIS configuration backup (`appcmd add backup`) before every change.
+- Post-change verification: a TLS handshake to each changed binding *on the server itself*, with automatic rollback on failure.
+- A change history with one-click rollback. A rolled-back certificate is held so it isn't redeployed.
+
+**Alerts**
+- An in-app Alerts page with acknowledge and auto-resolve.
+- Email (SMTP), Microsoft Teams, Slack, generic JSON webhook, Windows Event Log, and an HTML/JSON report after each scan.
+- De-duplication, escalation (warning → critical), and a configurable re-notify interval.
+
+**Operations**
+- Runs standalone inside the app, or as a Windows service that keeps working when you sign out.
+- Manages the local machine and remote servers over WinRM / PowerShell remoting.
+- Secrets sealed with machine-scope DPAPI; data folder restricted to SYSTEM and Administrators.
+- A scriptable CLI with monitoring-friendly exit codes.
+
+**Desktop app**
+- Native Windows UI (egui, Direct3D 12), not a browser page.
+- Light, dark and automatic themes; zoom with Ctrl + mouse wheel or Ctrl +/−.
+- Every piece of text can be selected and copied; fields support copy/paste and right-click menus.
+- Keyboard navigation and screen-reader support (AccessKit).
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph PC["Machine running CertSync IIS"]
+        GUI["CertSyncIIS.exe<br/>desktop app"]
+        ENG["certsync.exe<br/>engine (standalone child process<br/>or Windows service)"]
+        DATA[("%ProgramData%\CertSync IIS<br/>config, state, history, inbox")]
+        GUI -- "local API<br/>127.0.0.1:7380 + token" --> ENG
+        ENG --- DATA
+    end
+    ENG -- "PowerShell<br/>(local)" --> L["This server<br/>IIS"]
+    ENG -- "WinRM<br/>Invoke-Command" --> R1["web01<br/>IIS"]
+    ENG -- "WinRM" --> R2["web02<br/>IIS"]
+    SRC["Certificate source<br/>Inbox / folder / ACME / master"] --> ENG
+```
+
+- **The engine** (`certsync.exe`) does all the work: scheduling, scanning, syncing, alerting and history. It talks to IIS through small embedded PowerShell scripts that use `Microsoft.Web.Administration`, run locally or on remote servers with `Invoke-Command`.
+- **The desktop app** (`CertSyncIIS.exe`) is only a client. It talks to the engine over a local HTTP API on `127.0.0.1:7380`, protected by a token. In standalone mode the app starts the engine itself, hidden, and stops it when you close the window. In service mode it connects to the running service.
+
+A **scan** reads every server's bindings and certificate store. It never changes anything.
+
+A **sync** works in four steps:
+
+1. It collects candidate certificates from the configured source.
+2. For each server, it plans which bindings should move to which certificate.
+3. It deploys: back up, import (only if needed), rebind, verify, and roll back if verification fails.
+4. It records the result in the history and raises alerts.
+
+## Requirements
+
+| | |
+|---|---|
+| **Machine running CertSync** | Windows 10/11 or Windows Server 2016 or later, x64. The desktop app needs Direct3D 12. Administrator rights, because reading and changing IIS requires them. |
+| **IIS servers** | IIS 8 or later with Windows PowerShell 5.1 (`Microsoft.Web.Administration` ships with IIS). |
+| **Remote servers** | WinRM enabled (`Enable-PSRemoting`), and an account that is an administrator on them. |
+
+Nothing else is required: no .NET runtime to install, no database, no web server.
+
+## Install
+
+1. Download the latest `CertSync-IIS-vX.Y.Z-windows-x64.zip` from [Releases](https://github.com/syedjoharabbas/CertSync-IIS/releases).
+2. Optionally, verify it against the `.sha256` file next to it:
+   ```powershell
+   (Get-FileHash .\CertSync-IIS-v0.1.0-windows-x64.zip -Algorithm SHA256).Hash
+   ```
+3. Extract it to a folder such as `C:\Program Files\CertSync IIS\`. Keep `CertSyncIIS.exe` and `certsync.exe` **in the same folder**; the app looks for the engine next to itself.
+4. Start **CertSyncIIS.exe** and accept the administrator (UAC) prompt.
+
+To uninstall: in **Settings**, choose *Stop running as a service* if you enabled it. Then delete the folder, and `%ProgramData%\CertSync IIS\` if you don't want to keep the configuration and history.
+
+## First run
+
+On first start CertSync creates `%ProgramData%\CertSync IIS\config.toml` with safe defaults:
+
+- **Certificate source: None.** CertSync only scans and alerts. Nothing is ever changed until you pick a source.
+- **Automatic sync: off.** Even with a source, bindings only change when you click **Sync now…** and approve the review.
+- **This server** (`localhost`) is already in the server list.
+- **Alerts** go to the Windows Event Log.
+
+A typical setup:
+
+1. **Servers → Add server** for each remote IIS server (see [WinRM](#managing-remote-servers-winrm)), then **Scan**.
+2. Look at **Dashboard** and **Certificates** to see what's expiring.
+3. **Settings → Alerts**: add email or a Teams/Slack webhook, then **Alerts → More → Send test alert**.
+4. When a renewed certificate arrives, set **Settings → Certificate source** to *Certificate folder*, drop the files on **Inbox**, and click **Sync now…**.
+
+## The desktop app
+
+| Page | What it's for |
+|---|---|
+| **Dashboard** | Counts of OK / warning / critical / expired certificates, the next ones to expire, and the time of the last scan, last sync and next run. |
+| **Certificates** | Every binding on every server: site, binding (`IP:port:host`), certificate, thumbprint and expiry. Click a thumbprint to copy it. Tables scroll sideways when the window is narrow. |
+| **Inbox** | Drop or choose the certificate files you received. Each file shows its status (*ready*, *needs key*, *chain*, *key only*, *error*). Also where you **Generate CSR** and view pending requests. |
+| **Servers** | Add, edit, test or remove servers. Per server: host, WinRM credentials, HTTPS/port, and **which sites a sync may change** (all, or a ticked list). **Bindings** expands the server's sites. Also lists extra TLS **endpoints** to monitor. |
+| **Alerts** | Open alerts by severity, each with the certificate, thumbprint and the bindings that use it. **Acknowledge**, **Acknowledge all**, **More → Clear acknowledged and resolved / Send test alert**. |
+| **Activity** | The history of every change: old → new certificate per binding, verification result, and the IIS backup name. **Roll back** and **Release** live here. |
+| **Settings** | Appearance, how CertSync runs (standalone or service), certificate source, schedule and behaviour, alert channels, and the local API. Changes apply when you click **Save settings**. |
+
+The top bar always has two buttons:
+
+- **Scan** refreshes the inventory. It's always safe.
+- **Sync now…** opens the review dialog. CertSync works out the plan without changing anything and lists every binding it would move: server, site, binding, current certificate → new certificate, and where the new one comes from. Tick the ones you want and click **Apply N selected**.
+
+**Keyboard and accessibility**
+
+- Ctrl + mouse wheel, Ctrl + `+`/`−`, and Ctrl + `0` set the zoom, which is remembered per user.
+- Tab moves through controls in the order you see them, and Esc closes dialogs.
+- Right-click any field for Copy/Paste; any label can be selected and copied.
+- The theme can be Auto (follows Windows), Light or Dark.
+- UI preferences are stored per user in `%APPDATA%\CertSync IIS\ui.json`.
+- Launch options `--page <dashboard|certificates|inbox|servers|alerts|activity|settings>` and `--theme <light|dark>` open the app on a given page or theme without saving it.
+
+## Certificate sources
+
+Chosen in **Settings → Certificate source**. Only one source is active at a time; Inbox uploads are read by every source except *None*.
+
+### None (monitor only)
+The default. Scans and alerts only; a sync does nothing.
+
+### Certificate folder
+Uses the files on the **Inbox** page plus, optionally, a **drop folder or share** (for example `\\fileserver\certs$`) that someone else fills. A **default password** is tried for password-protected files. See [the Inbox](#the-inbox-certificates-you-receive-as-files).
+
+### ACME / Let's Encrypt
+CertSync requests and renews certificates itself, using a minimal built-in RFC 8555 client:
+- CA: Let's Encrypt, Let's Encrypt staging, or any custom ACME directory URL.
+- Account email, a terms-of-service checkbox, and *renew when fewer than N days* are left (30 by default).
+- For each certificate: a name, its domains, and the webroot(s) where the HTTP-01 challenge file is written (local paths or UNC shares).
+- Keys are ECDSA P-256. **Wildcards are not supported** (they need DNS-01), and each domain must reach its IIS site on port 80.
+
+### Master IIS server
+One server in your list is the *master*. On every sync:
+
+1. CertSync connects to the master and exports each certificate from its store that has a private key and hasn't expired. With **Only certificates bound in IIS on the master** ticked (the default), it only takes certificates that a site on the master actually uses.
+2. Each one is packed into a PFX protected by a one-time random password, kept in memory only.
+3. Every server, the master included, gets the certificate imported (if missing), and every binding it covers and improves is switched to it.
+
+Typical use: renew on one server by hand, and the rest follow. **The private key must be exportable on the master.** Non-exportable keys can't leave the master; see the option below.
+
+### Also use newer certificates already installed on each server
+A checkbox under the source options, **off by default**. When it's on, each server can also use certificates that are *already in its own store* (with a private key), with no import, export or copying between servers.
+
+Typical uses:
+- Someone imported the renewed certificate on a server by hand but didn't update every binding.
+- The key is non-exportable, so the certificate can't be copied anywhere.
+
+Leave it off if people import test certificates into server stores. Anything newer that covers a host name would be picked up.
+
+## The Inbox: certificates you receive as files
+
+Upload what the CA or your team sent: drag files onto the Inbox page, use **Choose files…**, or drop them into the configured drop folder.
+
+| Format | Notes |
+|---|---|
+| `.pfx`, `.p12` | With or without a password |
+| `.crt`, `.cer`, `.pem` | PEM or DER; may contain the chain too |
+| `.p7b`, `.p7c` | PKCS#7 bundles |
+| `.key` | PKCS#8, PKCS#1 `RSA PRIVATE KEY`, SEC1 `EC PRIVATE KEY`, or password-protected `ENCRYPTED PRIVATE KEY` |
+| `.zip` | A CA download containing any of the above |
+
+Every certificate is paired with its private key by **comparing public keys**, so names like `star_example_com.crt` and `private.key` don't need to match. Intermediates found alongside are used to complete the chain, and the result is deployed as a PFX.
+
+| Status | Meaning |
+|---|---|
+| **ready** | Has its key and chain; can be deployed. |
+| **needs key** | A certificate without its private key. Ask for the `.pfx` (and its password), or the `.key` created with the CSR. |
+| **chain** | An intermediate or root certificate, used to complete chains. |
+| **key only** | A private key whose certificate hasn't arrived yet (for example, after generating a CSR). |
+| **error** | Couldn't be read: wrong password, unsupported legacy encryption, a corrupt file, … |
+
+**Passwords**, tried in this order:
+1. The password typed when uploading. It's stored next to the file, DPAPI-sealed.
+2. In the drop folder, `name.pfx.password` for one file, or `password.txt` for the whole folder.
+3. The **default password** in Settings.
+
+**CSR (optional).** If you order certificates yourself, **Inbox → Generate CSR** creates a key (RSA 2048/3072/4096 or ECDSA P-256/P-384) and a CSR. You set the common name, SANs and organisation fields, then copy the CSR or save it as a file. The private key stays in CertSync, DPAPI-sealed. When the signed certificate comes back, upload it and it's paired with that key automatically.
+
+## Syncing
+
+### Matching rules
+For every HTTPS binding on a server, CertSync picks the best candidate certificate:
+
+- **What a binding must keep serving:** a binding with a host name (SNI) must keep serving that host name. An IP-only binding must keep serving every name on the certificate it has now.
+- **Coverage:** the candidate must cover all of those names. Wildcards cover exactly one label (`*.example.com` covers `www.example.com`, but not `example.com` or `a.b.example.com`).
+- **Validity:** the candidate must be valid for at least another day, and must already be valid (its *not before* date has passed).
+- **Never downgrade:** the candidate must expire **later** than the binding's current certificate. If several qualify, the one that expires last wins.
+- **Skipped:** Centralized Certificate Store (CCS) bindings, sites that aren't allowed for that server, and certificates *held* after a rollback.
+
+### Choosing what changes
+- **Per server, ahead of time:** **Servers → Edit**, then *All sites* or *Only the sites I select*. Sites you leave out are still monitored and alerted on; they're just never changed.
+- **Per sync:** the **Sync now…** review dialog lists every planned change with a checkbox. Only ticked bindings are applied.
+- **Dry run:** **Settings → Dry run** makes every sync record what it *would* do, as *planned*, without touching IIS.
+
+### What one deployment does on a server
+1. Takes an IIS configuration backup, `CertSync-YYYYMMDD-HHMMSS`, keeping the last N (10 by default).
+2. Imports the certificate into `LocalMachine\My` with its chain, *unless that thumbprint is already there with a key*. Keys are stored as non-exportable unless you enable **Import private keys as exportable**.
+3. Re-adds each binding with the new certificate through `Microsoft.Web.Administration`, so HTTP.sys is updated. All of a server's changes are committed together.
+4. Verifies each changed binding, and rolls back if verification fails (see below).
+5. Optionally removes the replaced certificates from the store, and runs your post-deploy PowerShell.
+
+No app pool recycle or `iisreset` is needed: HTTP.sys serves the new certificate to new connections immediately.
+
+## Safety: verification, backups and rollback
+
+- **Verification.** After switching, CertSync opens a TLS connection to each changed binding *on the server itself* (loopback, with the right SNI name and port) and checks the thumbprint that comes back. This is on by default.
+- **Automatic rollback.** If any binding doesn't serve the new certificate, the server's bindings are put back on their previous certificates, a critical alert is raised, and the certificate is **held**, so later syncs don't keep retrying it. This is on by default.
+- **IIS backups.** Each deployment starts with `appcmd add backup`. To restore one manually:
+  ```powershell
+  & "$env:windir\system32\inetsrv\appcmd.exe" restore backup "CertSync-20260101-120000"
+  ```
+- **History and manual rollback.** **Activity** lists every change set. **Roll back** puts each binding back on its previous certificate and holds the new one. **Release** lifts the hold so that certificate can be deployed again.
+- **Removing old certificates** (off by default) keeps stores tidy, but makes rollback impossible, because the old certificate is gone.
+
+## Scheduling and automatic sync
+
+The engine runs a **cycle** 10 seconds after it starts, then every *Run every (minutes)* (60 by default):
+
+1. **Scan** every server and endpoint, update the inventory, and raise or resolve alerts.
+2. **Sync**, *only if* **Sync automatically on schedule** is ticked *and* a source other than None is set. An automatic sync has no review dialog. It applies everything the matching rules allow, within each server's allowed sites.
+
+Automatic sync is **off by default**. Turn it on only if you're happy for changes to happen unattended; dry run plus alerts is a good middle ground.
+
+**Scan** and **Sync now…** in the app run immediately. If a job is already running, the app tells you; wait a moment and try again.
+
+The scheduler only runs while the engine runs: in standalone mode while the app is open, in service mode all the time.
+
+## Alerts
+
+What raises an alert:
+
+| Category | Level | When |
+|---|---|---|
+| Expiry | warning / critical | A bound certificate is within the warning threshold, or within the critical threshold or past expiry |
+| Unbound expiry | warning / critical | An unbound certificate is expiring (only if enabled) |
+| Endpoint | warning / critical | An extra endpoint's certificate is expiring, or it can't be reached |
+| Unreachable | warning | A server couldn't be scanned |
+| Missing | critical | A binding points at a certificate that isn't in the store |
+| Source | warning | The certificate source failed (bad file, ACME error, export failure, …) |
+| Sync | critical | A deployment failed |
+| Rollback | critical / warning | Verification failed and the change was rolled back, or a manual rollback happened |
+| Deploy | info | A binding was updated |
+
+Alerts are **de-duplicated** (the same problem stays one alert), **escalate** when they get worse, and **auto-resolve** when the condition disappears on the next scan. **Acknowledge** stops re-notification.
+
+Channels, configured in **Settings → Alerts**:
+
+| Channel | Details |
+|---|---|
+| **Email (SMTP)** | Host, port, TLS, from, comma-separated recipients, optional username and password. |
+| **Webhook** | Microsoft Teams, Slack, or generic JSON, posted to a URL. |
+| **Windows Event Log** | Application log, source `CertSync IIS`. Event ID **1000** info, **2000** warning, **3000** critical. On by default. |
+| **Report** | An HTML and JSON report written after every scan (default `%ProgramData%\CertSync IIS\reports`). |
+
+**Notify for** sets the lowest level that's *sent* (the Alerts page always shows everything). **Repeat unacknowledged alerts every N hours** (24 by default; 0 sends once) controls reminders.
+
+## Managing remote servers (WinRM)
+
+CertSync manages remote servers with `Invoke-Command`. On each target:
+
+```powershell
+Enable-PSRemoting -Force
+```
+
+In **Servers → Add server**, enter the host name (use the DNS name, not the IP, for Kerberos), and optionally a username and password, HTTPS (port 5986) and a custom port. **Test** checks the connection and lists the server's HTTPS bindings. `certsync check <host>` does the same from the command line.
+
+**Domain-joined machine:** Kerberos works with the host name. Leave the username empty to use the account CertSync runs as, or enter `DOMAIN\user` and a password.
+
+**Machine not in the domain (workgroup):** WinRM refuses to send credentials to a host it can't authenticate unless that host is in *TrustedHosts*. On the machine running CertSync, from an elevated prompt:
+
+```powershell
+Start-Service WinRM
+Set-Item WSMan:\localhost\Client\TrustedHosts -Value 'web01.example.com' -Concatenate -Force
+Get-Item WSMan:\localhost\Client\TrustedHosts    # check the list
+```
+
+Then enter the account as `DOMAIN\user` with its password in the server's settings.
+
+**HTTPS listener:** tick *HTTPS* only if the server has a WinRM HTTPS listener on 5986 (`winrm enumerate winrm/config/listener`). Many servers only have HTTP on 5985, which is still encrypted for Kerberos/NTLM sessions.
+
+## Standalone or Windows service
+
+| | Standalone (default) | Windows service |
+|---|---|---|
+| Runs | While the app window is open | Always, including after sign-out and reboot |
+| Engine | `certsync.exe run`, started hidden by the app and stopped when the app closes | The `CertSync IIS` service (automatic start, restart on failure) |
+| Remote servers | As the signed-in admin, or with per-server credentials | As the service account, or with per-server credentials |
+
+Switch in **Settings → How CertSync runs**. **Run as a Windows service…** installs and starts the service under LocalSystem, or under an account you enter:
+- LocalSystem is enough for the local machine.
+- For remote servers, use a domain account or a gMSA (`DOMAIN\name$`, no password) that is an administrator on them.
+
+**Stop running as a service…** removes it again. The same is available from the CLI:
+
+```powershell
+certsync service install --account CORP\svc-certsync --password "…"
+certsync service status
+certsync service uninstall
+```
+
+## Command line
+
+`certsync.exe` is the engine and a full CLI. Run it from an elevated prompt.
+
+```text
+certsync [--config <file>] [command]
+
+ui                 Open the CertSync IIS desktop app
+run                Run the scheduler and local API in the foreground
+sync [--dry-run]   Deploy newer certificates from the configured source, then scan
+scan               Check every server and endpoint; exit code 0 ok, 1 warning, 2 critical
+check <host>       Test the connection to one server and list its HTTPS bindings
+inbox              Show what the drop folder / uploads contain and whether each certificate has its key
+history            List recent binding changes
+rollback <id>      Put the bindings of change <id> back on their previous certificate
+release <id>       Allow a rolled-back certificate to be deployed again
+test-alert         Send a test alert to every enabled channel
+config             Print the config and data folder locations
+service install [--account DOMAIN\user --password ...]
+service uninstall | start | stop | status
+version
+```
+
+Examples:
+
+```powershell
+# Use from Task Scheduler or a monitoring system: exit code reflects the worst certificate
+certsync scan; if ($LASTEXITCODE -ge 2) { Write-Warning "critical certificates" }
+
+# See what a sync would change, without changing anything
+certsync sync --dry-run
+
+# Use a separate config and data folder (handy for testing)
+certsync --config D:\certsync-test\config.toml scan
+```
+
+`certsync run` fails if port 7380 is already in use, which usually means the app or the service is already running.
+
+## Configuration reference
+
+Everything in the app is stored in `%ProgramData%\CertSync IIS\config.toml`. You can also edit it by hand. Secrets (passwords, webhook URL, API token) can be typed in plain text; they are sealed with DPAPI (`dpapi:…`) the next time CertSync loads the file.
+
+```toml
+endpoints = []                          # extra TLS endpoints, see below
+
+[general]
+interval_minutes = 60                   # scheduler interval (min 5)
+auto_sync = false                       # also sync on schedule, without review
+dry_run = false                         # plan only, never change IIS
+warn_days = 30                          # warning threshold
+critical_days = 7                       # critical threshold (<= warn_days)
+store = "My"                            # LocalMachine store used for IIS certificates
+remove_old_certs = false                # delete replaced certificates (disables rollback)
+exportable_keys = false                 # import private keys as exportable
+parallelism = 8                         # servers handled at once
+timeout_seconds = 180                   # per-server PowerShell timeout
+alert_unbound_certs = false             # alert on expiring certificates no binding uses
+use_installed_certs = false             # let servers use newer certs already in their store
+verify_after_deploy = true              # TLS check of each changed binding
+auto_rollback = true                    # undo if verification fails
+iis_backups = 10                        # appcmd backups to keep
+post_deploy_script = ""                 # PowerShell run on the server after a change
+
+[web]
+listen = "127.0.0.1:7380"               # local API address
+token = "dpapi:…"                       # generated automatically
+
+[source]
+kind = "none"                           # none | folder | acme | master
+
+[source.folder]
+path = ""                               # optional drop folder or share
+password = ""                           # default password for protected files
+
+[source.master]
+server = ""                             # name of a server in [[servers]]
+only_bound = true                       # only certificates used by bindings on the master
+
+[source.acme]
+directory = "https://acme-v02.api.letsencrypt.org/directory"
+email = ""
+accept_tos = false
+renew_days = 30
+
+[[source.acme.certs]]
+name = "shop"
+domains = ["shop.example.com", "www.shop.example.com"]
+webroots = ['\\web01\c$\inetpub\shop']
+
+[alerts]
+min_level = "warning"                   # info | warning | critical
+renotify_hours = 24                     # 0 = notify once
+
+[alerts.email]
+enabled = false
+smtp_host = ""
+port = 587
+use_ssl = true
+from = ""
+to = []
+username = ""
+password = ""
+
+[alerts.webhook]
+enabled = false
+kind = "teams"                          # teams | slack | generic
+url = ""
+
+[alerts.event_log]
+enabled = true
+
+[alerts.report]
+enabled = false
+directory = ""                          # blank = data folder\reports
+
+[[servers]]
+name = "This server"
+host = "localhost"
+enabled = true
+username = ""                           # blank = the account CertSync runs as
+password = ""
+use_ssl = false                         # WinRM over HTTPS (5986)
+port = 0                                # 0 = WinRM default
+sync_all_sites = true                   # false = only the sites below
+sync_sites = []
+
+[[servers]]
+name = "Web farm 1"
+host = "web01.example.com"
+sync_all_sites = false
+sync_sites = ["Shop", "Portal"]
+
+[[endpoints]]
+host = "lb.example.com"
+port = 443
+sni = "www.example.com"                 # optional SNI name
+```
+
+## Data folder
+
+`%ProgramData%\CertSync IIS\`
+
+| Path | Contents |
+|---|---|
+| `config.toml` | Configuration (secrets DPAPI-sealed) |
+| `state.json` | Last inventory, scan and sync results |
+| `alerts.json` | Alert store |
+| `history.json` | Change history and rollback holds |
+| `inbox\` | Uploaded certificate files (and sealed passwords) |
+| `requests\` | CSRs and their sealed private keys |
+| `acme\` | ACME account key and issued certificates |
+| `logs\` | `certsync.log` |
+| `reports\` | HTML/JSON reports, when enabled |
+| `run\` | Temporary request files for PowerShell calls |
+
+The folder's ACL is reset to **SYSTEM**, **Administrators**, the service account (if any) and the installing user.
+
+## Security model
+
+- **Administrator only.** The app requires elevation (UAC). The data folder and config are readable only by SYSTEM, Administrators and the installing user.
+- **Secrets at rest.** Passwords, the webhook URL, the API token, CSR keys and upload passwords are sealed with machine-scope DPAPI. They can only be decrypted on the same machine.
+- **Local API.** The engine listens on `127.0.0.1:7380` by default. Every request needs the bearer token from the config, and every write also needs an `X-CertSync: 1` header. Paths outside `/api/` return 404. Uploads are limited to 40 MB, and file names are sanitised against path traversal. Don't expose the listen address to the network unless you understand the implications.
+- **Private keys in transit.** Certificates moved to servers travel inside PFX blobs protected by a random one-time password, over the WinRM session. Master exports never touch the disk on the CertSync machine.
+- **Least change.** Defaults are monitor-only. Nothing changes until you choose a source, and automatic changes need an explicit opt-in.
+- **PFX compatibility.** PFX files CertSync builds use 3DES/SHA1 so older Windows Server versions can import them. They're only used in transit.
+
+## FAQ and troubleshooting
+
+**Do I need to recycle the app pool or run `iisreset` after a certificate change?**
+No. HTTPS certificates are held by HTTP.sys, not by the app pool; new connections get the new certificate immediately. You'd only need a restart if your *application code* loads the certificate itself (for example, by thumbprint, for signing or client authentication). Use the post-deploy script for that.
+
+**"export failed (is the private key exportable?)" with the master source.**
+The certificate was imported with a non-exportable key, so it can't be copied off the master. Either get a PFX from whoever issued it and use the Inbox, or, if the certificate is already on the server whose bindings need it, enable **Also use newer certificates already installed on each server**.
+
+**The review dialog is empty.**
+Nothing qualifies. Check these in order:
+- Is a source selected (not None)?
+- Does the Inbox show the certificate as *ready* (not *needs key*)?
+- Does it cover the binding's host name? A wildcard covers exactly one label.
+- Does it expire later than the current certificate?
+- Is the site allowed in **Servers → Edit**?
+- Is the certificate held in **Activity**?
+
+**"Another job is running" when I click Sync now….**
+A scheduled scan or sync is in progress, often the one that runs 10 seconds after the engine starts. Wait a moment and try again.
+
+**A sync changed things I didn't approve.**
+**Sync automatically on schedule** is on, so scheduled cycles apply changes without review. Turn it off, or tick **Dry run** to only record what would happen.
+
+**A server shows "Access is denied" or "must run as administrator".**
+- For this machine, start the app elevated.
+- For a remote server, the account must be a local administrator there.
+- For a workgroup machine, add the server to TrustedHosts (see [WinRM](#managing-remote-servers-winrm)).
+
+**WinRM: "The WinRM client cannot process the request… TrustedHosts".**
+The machine running CertSync isn't in the domain, or you used an IP address. Use the DNS name, and add it to TrustedHosts.
+
+**WinRM: connection to port 5986 fails.**
+The server has no HTTPS listener. Untick *HTTPS* to use 5985.
+
+**Verification failed and the change was rolled back.**
+Open the change in **Activity**: its detail shows which binding failed the check and why. Common causes:
+- Another binding with the same `IP:port` but no SNI shadows the host name.
+- A load balancer or proxy terminates TLS in front of the server.
+- The certificate's chain is incomplete on the server.
+
+**Where are the logs?**
+`%ProgramData%\CertSync IIS\logs\certsync.log`, plus the Windows Event Log (Application, source `CertSync IIS`) if enabled.
+
+## Building from source
+
+You need Rust (stable, edition 2024) on Windows x64 with the MSVC toolchain.
+
+```powershell
+winget install Rustlang.Rustup
+rustup default stable
+
+git clone https://github.com/syedjoharabbas/CertSync-IIS.git
+cd CertSync-IIS
+cargo build --release
+```
+
+Output:
+
+- `target\release\CertSyncIIS.exe`: the desktop app. Its manifest requests administrator rights.
+- `target\release\certsync.exe`: the engine, service and CLI.
+
+The release profile is tuned for size (`opt-level = "z"`, LTO, a single codegen unit, stripped symbols).
+
+```powershell
+cargo test                         # unit tests (planner, wildcard matching, key parsing, PFX, intake, config, …)
+cargo clippy --all-targets -- -D warnings
+```
+
+Running the app from a non-elevated terminal triggers a UAC prompt, because of the manifest.
+
+## Releasing
+
+Releases are built by GitHub Actions (free for public repositories):
+
+1. Bump `version` in `Cargo.toml` and commit.
+2. Tag and push:
+   ```powershell
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+3. The **Release** workflow checks that the tag matches `Cargo.toml`, runs the tests, builds both executables, and publishes `CertSync-IIS-v0.2.0-windows-x64.zip` with a `.sha256` file and generated release notes.
+
+The **CI** workflow runs clippy and the tests on every push to `main` and on every pull request.
+
+## Project layout
+
+```text
+src/
+  lib.rs          crate root
+  main.rs         certsync.exe: CLI entry point
+  util.rs         logging, time, random tokens, parallel map
+  config.rs       config model, defaults, validation, data folder paths and ACL
+  secret.rs       machine-scope DPAPI seal / reveal
+  ps.rs           runs the embedded PowerShell scripts locally or with Invoke-Command
+  ps/*.ps1        inventory, deploy, rollback, export, probe, notify (+ shared prelude)
+  iis.rs          inventory and deploy calls, binding-matching planner
+  keys.rs         PEM/DER/PKCS#1/PKCS#8/SEC1/PKCS#7/zip parsing, key and CSR generation
+  pfx.rs          PFX read/write and X.509 details
+  requests.rs     CSRs created in CertSync
+  intake.rs       reads received files and pairs certificates with keys
+  history.rs      change history and rollback holds
+  alerts.rs       alert store (dedup, escalation, auto-resolve) and channels
+  acme.rs         minimal RFC 8555 client (HTTP-01)
+  sources.rs      folder / master / ACME sources
+  engine.rs       scheduler, scan, sync, verification, state and reports
+  web.rs          local HTTP API used by the desktop app
+  service.rs      Windows service install / run / control
+  gui/            CertSyncIIS.exe: egui desktop app
+    main.rs       window setup
+    app.rs        app state, navigation, top bar, toasts
+    backend.rs    starts or attaches to the engine (standalone / service)
+    client.rs     API client
+    pages.rs      Dashboard, Certificates, Inbox, Servers, Alerts, Activity
+    review.rs     "Sync now…" review dialog
+    settings.rs   Settings page
+    theme.rs      palette, typography, widgets
+build.rs          embeds the administrator manifest into CertSyncIIS.exe
+```
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
