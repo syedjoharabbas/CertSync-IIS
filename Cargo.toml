@@ -12,17 +12,26 @@ categories = ["command-line-utilities", "cryptography"]
 [lib]
 name = "certsync"
 path = "src/lib.rs"
+
 [[bin]]
 name = "certsync"
 path = "src/main.rs"
 
+[[bin]]
+name = "CertSyncIIS"
+path = "src/gui/main.rs"
+test = false
+
 [dependencies]
 base64 = "0.23.1"
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "wgpu_no_default_features"] }
+egui_extras = { version = "0.38.1", default-features = false }
 getrandom = { version = "0.4.4", features = ["sys_rng"] }
 miniz_oxide = "0.9.1"
 p12-keystore = "0.4.4"
 pkcs8 = { version = "0.11.0", features = ["encryption", "pem", "std"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring", "pem"] }
+rfd = { version = "0.18.0", default-features = false }
 ring = "0.17.14"
 rsa = "0.10.0"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -30,8 +39,9 @@ serde_json = "1.0.157"
 tiny_http = "0.12.2"
 toml = "1.2.3"
 ureq = { version = "3.6.1", default-features = false, features = ["native-tls", "json"] }
+wgpu = { version = "30", default-features = false, features = ["dx12", "wgsl", "std"] }
 windows-service = "0.8.1"
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 x509-parser = "0.18"
 
 [profile.release]
