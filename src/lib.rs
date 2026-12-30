@@ -1,3 +1,5 @@
+pub mod config;
+pub mod secret;
 pub mod util;
 
 /// Executable name of the command-line tool and service, next to the desktop app.
