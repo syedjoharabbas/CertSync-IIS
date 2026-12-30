@@ -146,6 +146,8 @@ Nothing else is required: no .NET runtime to install, no database, no web server
 3. Extract it to a folder such as `C:\Program Files\CertSync IIS\`. Keep `CertSyncIIS.exe` and `certsync.exe` **in the same folder**; the app looks for the engine next to itself.
 4. Start **CertSyncIIS.exe** and accept the administrator (UAC) prompt.
 
+> **"Windows protected your PC"?** The executables aren't code-signed, so Microsoft Defender SmartScreen may warn the first time you run them. Click **More info → Run anyway**. To check the files are the ones published here, compare the zip's SHA-256 with the `.sha256` file (step 2), or build them yourself from source. If Windows marked the extracted files as downloaded from the internet, you can clear that once with `Get-ChildItem "C:\Program Files\CertSync IIS" | Unblock-File`.
+
 To uninstall: in **Settings**, choose *Stop running as a service* if you enabled it. Then delete the folder, and `%ProgramData%\CertSync IIS\` if you don't want to keep the configuration and history.
 
 ## First run
@@ -581,6 +583,9 @@ Open the change in **Activity**: its detail shows which binding failed the check
 - Another binding with the same `IP:port` but no SNI shadows the host name.
 - A load balancer or proxy terminates TLS in front of the server.
 - The certificate's chain is incomplete on the server.
+
+**SmartScreen says "Windows protected your PC".**
+The release executables aren't code-signed, so SmartScreen doesn't recognise them yet. Click **More info → Run anyway**, after checking the zip against its `.sha256` file. See [Install](#install).
 
 **Where are the logs?**
 `%ProgramData%\CertSync IIS\logs\certsync.log`, plus the Windows Event Log (Application, source `CertSync IIS`) if enabled.
