@@ -30,6 +30,10 @@ pub struct Binding {
     pub store: String,
     pub sni: bool,
     pub ccs: bool,
+    /// Every name the binding serves, when there are several (NPM hosts).
+    pub names: Vec<String>,
+    /// Set when something else renews this binding's certificate; sync leaves it alone.
+    pub managed_by: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -176,6 +180,9 @@ pub fn covers_all(cert: &CertInfo, names: &[String]) -> bool {
 
 /// Names a binding must keep serving: its host header, or for IP bindings the names of the cert it has now.
 pub fn binding_names(b: &Binding, inv: &Inventory) -> Vec<String> {
+    if !b.names.is_empty() {
+        return b.names.clone();
+    }
     if !b.host.is_empty() {
         return vec![b.host.clone()];
     }
@@ -195,7 +202,7 @@ pub fn installed_sources(inv: &Inventory, store: &str, server: &str) -> Vec<Sour
 pub fn plan(inv: &Inventory, sources: &[SourceCert], now: i64) -> Vec<(usize, Vec<PlannedChange>)> {
     let mut by_source: HashMap<usize, Vec<PlannedChange>> = HashMap::new();
     for b in &inv.bindings {
-        if b.ccs {
+        if b.ccs || !b.managed_by.is_empty() {
             continue;
         }
         let names = binding_names(b, inv);
@@ -366,6 +373,20 @@ mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].0, 2);
         assert_eq!(p[0].1.len(), 1);
+    }
+
+    #[test]
+    fn multi_name_binding_needs_every_name_and_skips_managed() {
+        let mut multi = binding("Shop", "shop.example.com", "OLD");
+        multi.names = vec!["shop.example.com".into(), "example.com".into()];
+        let mut le = binding("Blog", "blog.example.com", "OLD");
+        le.managed_by = "Let's Encrypt".into();
+        let inv = Inventory { bindings: vec![multi, le], certs: vec![cert("OLD", &["*.example.com", "example.com"], NOW + 2 * DAY)], ..Default::default() };
+        assert!(plan(&inv, &[src("WILD", &["*.example.com"], NOW + 90 * DAY)], NOW).is_empty());
+        let p = plan(&inv, &[src("BOTH", &["*.example.com", "example.com"], NOW + 90 * DAY)], NOW);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].1.len(), 1);
+        assert_eq!(p[0].1[0].site, "Shop");
     }
 
     #[test]

@@ -233,12 +233,26 @@ pub struct ReportAlert {
     pub directory: String,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerKind {
+    #[default]
+    Iis,
+    /// Nginx Proxy Manager, driven through its admin API.
+    Npm,
+    /// A Linux or Docker host reached with ssh.exe; certificates are files.
+    Ssh,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Server {
+    pub kind: ServerKind,
     pub name: String,
+    /// IIS and SSH: host name. NPM: admin URL, e.g. http://10.0.0.5:81.
     pub host: String,
     pub enabled: bool,
+    /// NPM: login email.
     pub username: String,
     pub password: String,
     pub use_ssl: bool,
@@ -246,11 +260,17 @@ pub struct Server {
     /// When false, sync only touches the IIS sites in `sync_sites`; monitoring still covers all sites.
     pub sync_all_sites: bool,
     pub sync_sites: Vec<String>,
+    /// SSH: private key text (OpenSSH or PEM, without a passphrase), sealed like a password.
+    pub private_key: String,
+    /// SSH: run the remote commands through `sudo -n`.
+    pub sudo: bool,
+    pub deployments: Vec<Deployment>,
 }
 
 impl Default for Server {
     fn default() -> Self {
         Self {
+            kind: ServerKind::Iis,
             name: String::new(),
             host: String::new(),
             enabled: true,
@@ -260,6 +280,9 @@ impl Default for Server {
             port: 0,
             sync_all_sites: true,
             sync_sites: Vec::new(),
+            private_key: String::new(),
+            sudo: false,
+            deployments: Vec::new(),
         }
     }
 }
@@ -272,6 +295,75 @@ impl Server {
     pub fn syncs_site(&self, site: &str) -> bool {
         self.sync_all_sites || self.sync_sites.iter().any(|s| s.eq_ignore_ascii_case(site))
     }
+
+    fn validate_kind(&self) -> Result<(), String> {
+        let label = self.label();
+        match self.kind {
+            ServerKind::Iis => {}
+            ServerKind::Npm => {
+                let h = self.host.trim().to_ascii_lowercase();
+                if !(h.starts_with("http://") || h.starts_with("https://")) {
+                    return Err(format!("server '{label}': enter the Nginx Proxy Manager admin URL, e.g. http://10.0.0.5:81"));
+                }
+                if self.username.trim().is_empty() {
+                    return Err(format!("server '{label}': enter the Nginx Proxy Manager login email"));
+                }
+            }
+            ServerKind::Ssh => {
+                if self.username.trim().is_empty() {
+                    return Err(format!("server '{label}': enter the SSH user name"));
+                }
+                if [&self.host, &self.username].iter().any(|v| v.trim().starts_with('-') || v.trim().contains(char::is_whitespace)) {
+                    return Err(format!("server '{label}': the SSH host and user can't contain spaces or start with '-'"));
+                }
+                if self.private_key.trim().is_empty() {
+                    return Err(format!("server '{label}': choose the SSH private key"));
+                }
+                if self.deployments.is_empty() {
+                    return Err(format!("server '{label}': add at least one certificate location"));
+                }
+                let mut names = std::collections::HashSet::new();
+                for d in &self.deployments {
+                    if d.name.trim().is_empty() {
+                        return Err(format!("server '{label}': every certificate location needs a name"));
+                    }
+                    if !names.insert(d.name.trim().to_ascii_lowercase()) {
+                        return Err(format!("server '{label}': duplicate certificate location name '{}'", d.name));
+                    }
+                    for (what, p) in [("certificate", &d.cert_path), ("key", &d.key_path), ("chain", &d.chain_path)] {
+                        let p = p.trim();
+                        if what == "certificate" && p.is_empty() {
+                            return Err(format!("server '{label}', '{}': enter the certificate file path", d.name));
+                        }
+                        if !p.is_empty() && (!p.starts_with('/') || p.contains(['\'', '\n', '\r', '\0'])) {
+                            return Err(format!("server '{label}', '{}': the {what} path must be an absolute Linux path like /etc/nginx/ssl/site.crt", d.name));
+                        }
+                    }
+                    let files = [&d.cert_path, &d.key_path, &d.chain_path];
+                    let set: std::collections::HashSet<&str> = files.iter().map(|f| f.trim()).filter(|f| !f.is_empty()).collect();
+                    if set.len() != files.iter().filter(|f| !f.trim().is_empty()).count() {
+                        return Err(format!("server '{label}', '{}': the certificate, key and chain paths must be different files", d.name));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One certificate in use on an SSH host: the files an app reads and how to make it reload them.
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Deployment {
+    pub name: String,
+    pub cert_path: String,
+    /// Empty: the key is written into `cert_path` after the certificates (combined PEM).
+    pub key_path: String,
+    /// Empty: `cert_path` gets the full chain; otherwise it gets the leaf and this file the intermediates.
+    pub chain_path: String,
+    pub reload: String,
+    /// Optional host[:port] whose live certificate must match after the reload.
+    pub check: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -376,7 +468,10 @@ impl Config {
             &mut self.alerts.email.password,
             &mut self.alerts.webhook.url,
         ];
-        v.extend(self.servers.iter_mut().map(|s| &mut s.password));
+        for s in &mut self.servers {
+            v.push(&mut s.password);
+            v.push(&mut s.private_key);
+        }
         v
     }
 
@@ -408,6 +503,7 @@ impl Config {
             if !s.sync_all_sites && s.sync_sites.is_empty() {
                 return Err(format!("server '{}': choose at least one site to sync, or 'All sites'", s.label()));
             }
+            s.validate_kind()?;
         }
         let mut names = std::collections::HashSet::new();
         for s in &self.servers {
@@ -442,13 +538,9 @@ impl Config {
         incoming.alerts.email.password = secret::merge(&incoming.alerts.email.password, &self.alerts.email.password)?;
         incoming.alerts.webhook.url = secret::merge(&incoming.alerts.webhook.url, &self.alerts.webhook.url)?;
         for s in &mut incoming.servers {
-            let old = self
-                .servers
-                .iter()
-                .find(|o| o.label().eq_ignore_ascii_case(s.label()))
-                .map(|o| o.password.as_str())
-                .unwrap_or("");
-            s.password = secret::merge(&s.password, old)?;
+            let old = self.servers.iter().find(|o| o.kind == s.kind && o.label().eq_ignore_ascii_case(s.label()));
+            s.password = secret::merge(&s.password, old.map(|o| o.password.as_str()).unwrap_or(""))?;
+            s.private_key = secret::merge(&s.private_key, old.map(|o| o.private_key.as_str()).unwrap_or(""))?;
         }
         incoming.validate()?;
         Ok(incoming)
@@ -504,8 +596,41 @@ mod tests {
     }
 
     #[test]
+    fn npm_and_ssh_servers_are_validated() {
+        let check = |s: Server| Config { servers: vec![s], ..Default::default() }.validate();
+        let npm = Server { kind: ServerKind::Npm, host: "http://10.0.0.5:81".into(), username: "a@example.test".into(), ..Default::default() };
+        assert!(check(npm.clone()).is_ok());
+        assert!(check(Server { host: "10.0.0.5:81".into(), ..npm.clone() }).is_err());
+        assert!(check(Server { username: String::new(), ..npm }).is_err());
+
+        let d = Deployment { name: "web".into(), cert_path: "/etc/ssl/a.crt".into(), key_path: "/etc/ssl/a.key".into(), ..Default::default() };
+        let ssh = Server { kind: ServerKind::Ssh, host: "web01".into(), username: "deploy".into(), private_key: "k".into(), deployments: vec![d.clone()], ..Default::default() };
+        assert!(check(ssh.clone()).is_ok());
+        assert!(check(Server { host: "-oProxyCommand=calc".into(), ..ssh.clone() }).is_err());
+        assert!(check(Server { private_key: String::new(), ..ssh.clone() }).is_err());
+        assert!(check(Server { deployments: vec![], ..ssh.clone() }).is_err());
+        assert!(check(Server { deployments: vec![d.clone(), d.clone()], ..ssh.clone() }).is_err());
+        assert!(check(Server { deployments: vec![Deployment { cert_path: "etc/a.crt".into(), ..d.clone() }], ..ssh.clone() }).is_err());
+        assert!(check(Server { deployments: vec![Deployment { key_path: d.cert_path.clone(), ..d }], ..ssh }).is_err());
+    }
+
+    #[test]
+    fn secrets_are_masked_kept_and_dropped_when_the_type_changes() {
+        let server = Server { host: "web01".into(), password: secret::seal("pw").unwrap(), private_key: secret::seal("key").unwrap(), ..Default::default() };
+        let cfg = Config { servers: vec![server], ..Default::default() };
+        let ui = cfg.masked();
+        assert_eq!((ui.servers[0].password.as_str(), ui.servers[0].private_key.as_str()), (secret::MASK, secret::MASK));
+        let kept = cfg.merge_from_ui(ui.clone()).unwrap();
+        assert_eq!(secret::reveal(&kept.servers[0].private_key).unwrap(), "key");
+        let mut npm = ui;
+        npm.servers[0] = Server { kind: ServerKind::Npm, name: "web01".into(), host: "http://web01:81".into(), username: "a".into(), ..npm.servers[0].clone() };
+        assert_eq!(cfg.merge_from_ui(npm).unwrap().servers[0].password, "");
+    }
+
+    #[test]
     fn old_configs_default_to_all_sites() {
         let cfg: Config = toml::from_str("[[servers]]\nname = \"a\"\nhost = \"web01\"\n").unwrap();
         assert!(cfg.servers[0].sync_all_sites);
+        assert_eq!(cfg.servers[0].kind, ServerKind::Iis);
     }
 }
