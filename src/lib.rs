@@ -6,12 +6,15 @@ pub mod history;
 pub mod iis;
 pub mod intake;
 pub mod keys;
+pub mod npm;
 pub mod pfx;
 pub mod ps;
 pub mod requests;
 pub mod secret;
 pub mod service;
 pub mod sources;
+pub mod ssh;
+pub mod targets;
 pub mod util;
 pub mod web;
 

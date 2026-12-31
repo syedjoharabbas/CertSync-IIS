@@ -119,8 +119,11 @@ fn real_main() -> Result<i32, String> {
                 .find(|s| s.host.eq_ignore_ascii_case(host) || s.label().eq_ignore_ascii_case(host))
                 .cloned()
                 .unwrap_or_else(|| config::Server { name: host.clone(), host: host.clone(), ..Default::default() });
-            let inv = engine::test_server(&server, &cfg)?;
-            println!("{} ({}) - IIS {}", server.host, inv.computer, if inv.iis { "installed" } else { "not installed" });
+            let inv = engine::test_server(&server, &cfg, &app.paths)?;
+            match server.kind {
+                config::ServerKind::Iis => println!("{} ({}) - IIS {}", server.host, inv.computer, if inv.iis { "installed" } else { "not installed" }),
+                _ => println!("{} ({})", server.host, inv.computer),
+            }
             for b in &inv.bindings {
                 let c = inv.cert(&b.thumbprint);
                 println!(

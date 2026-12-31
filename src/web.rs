@@ -156,20 +156,28 @@ fn handle(app: &App, mut req: Request) {
                 Ok(s) => s,
                 Err(e) => return fail(req, 400, format!("bad server: {e}")),
             };
+            let saved = cfg.servers.iter().find(|s| s.kind == server.kind && s.label().eq_ignore_ascii_case(server.label()));
             if server.password == secret::MASK {
-                server.password = cfg
-                    .servers
-                    .iter()
-                    .find(|s| s.label().eq_ignore_ascii_case(server.label()))
-                    .map(|s| s.password.clone())
-                    .unwrap_or_default();
+                server.password = saved.map(|s| s.password.clone()).unwrap_or_default();
             }
-            match engine::test_server(&server, &cfg) {
-                Ok(inv) => send_json(
-                    req,
-                    200,
-                    json!({ "ok": true, "computer": inv.computer, "iis": inv.iis, "bindings": inv.bindings.len(), "certs": inv.certs.len() }),
-                ),
+            if server.private_key == secret::MASK {
+                server.private_key = saved.map(|s| s.private_key.clone()).unwrap_or_default();
+            }
+            match engine::test_server(&server, &cfg, &app.paths) {
+                Ok(inv) => {
+                    let mut sites: Vec<String> = Vec::new();
+                    for s in inv.bindings.iter().map(|b| &b.site) {
+                        if !s.trim().is_empty() && !sites.iter().any(|k| k.eq_ignore_ascii_case(s)) {
+                            sites.push(s.clone());
+                        }
+                    }
+                    sites.sort_by_key(|s| s.to_lowercase());
+                    send_json(
+                        req,
+                        200,
+                        json!({ "ok": true, "kind": server.kind, "computer": inv.computer, "iis": inv.iis, "bindings": inv.bindings.len(), "certs": inv.certs.len(), "sites": sites }),
+                    )
+                }
                 Err(e) => send_json(req, 200, json!({ "ok": false, "error": e })),
             }
         }
@@ -306,11 +314,12 @@ fn state_json(app: &App) -> Value {
             let inv = st.and_then(|x| x.inventory.as_ref());
             json!({
                 "name": s.label(),
+                "kind": s.kind,
                 "host": s.host,
                 "enabled": s.enabled,
                 "sync_all_sites": s.sync_all_sites,
                 "sync_sites": s.sync_sites,
-                "local": crate::ps::is_local_host(&s.host),
+                "local": s.kind == crate::config::ServerKind::Iis && crate::ps::is_local_host(&s.host),
                 "status": match st { None => "pending", Some(x) if x.ok => "ok", Some(_) => "error" },
                 "error": st.map(|x| x.error.clone()).unwrap_or_default(),
                 "checked": st.map(|x| x.checked).unwrap_or(0),

@@ -3,7 +3,7 @@ use crate::config::{Config, Level, Paths, Server, SourceKind};
 use crate::history::{BindingChange, ChangeSet, History};
 use crate::iis::{self, CertInfo, DeployOptions, Health, Inventory};
 use crate::ps::{self, Target};
-use crate::{sources, util};
+use crate::{sources, targets, util};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, HashSet};
@@ -205,15 +205,10 @@ impl App {
             .iter()
             .find(|s| s.label().eq_ignore_ascii_case(&set.server))
             .ok_or(format!("server '{}' is no longer configured", set.server))?;
-        let changes: Vec<(String, String, String)> = set
-            .bindings
-            .iter()
-            .filter(|b| !b.old_thumbprint.is_empty())
-            .map(|b| (b.site.clone(), b.binding.clone(), b.old_thumbprint.clone()))
-            .collect();
+        let count = set.bindings.iter().filter(|b| !b.old_thumbprint.is_empty()).count();
         *self.running.lock().unwrap() = Some(format!("rollback of change {id}"));
-        util::log_info(&format!("rolling back change {id} on {} ({} binding(s))", set.server, changes.len()));
-        let result = iis::rollback(&Target::from_server(server), &changes, &self.deploy_options(&cfg));
+        util::log_info(&format!("rolling back change {id} on {} ({count} binding(s))", set.server));
+        let result = targets::rollback(server, &self.paths, &set, &self.deploy_options(&cfg));
         *self.running.lock().unwrap() = None;
         let r = result.inspect_err(|e| util::log_error(&format!("rollback of change {id} failed: {e}")))?;
 
@@ -241,8 +236,7 @@ impl App {
                     server: &updated.server,
                     title: "Change rolled back".into(),
                     message: format!(
-                        "{} binding(s) restored to their previous certificate; {} is held back from future syncs",
-                        changes.len(),
+                        "{count} binding(s) restored to their previous certificate; {} is held back from future syncs",
                         updated.new_thumbprint
                     ),
                 },
@@ -357,7 +351,7 @@ impl App {
         let timeout = Duration::from_secs(cfg.general.timeout_seconds);
         let servers: Vec<Server> = cfg.servers.iter().filter(|s| s.enabled).cloned().collect();
         let results = util::par_map(&servers, cfg.general.parallelism, |s| {
-            iis::inventory(&Target::from_server(s), &cfg.general.store, timeout)
+            targets::inventory(s, cfg, &self.paths)
         });
 
         let now = util::now();
@@ -563,12 +557,13 @@ impl App {
             Vec::new()
         } else {
             util::par_map(&servers, cfg.general.parallelism, |s| {
-                let target = Target::from_server(s);
-                let inv = iis::inventory(&target, &cfg.general.store, opts.timeout)?;
+                let inv = targets::inventory(s, cfg, &self.paths)?;
                 let mut candidates = certs.clone();
-                if cfg.general.use_installed_certs {
+                if cfg.general.use_installed_certs
+                    && let Some(store) = targets::installed_store(s, cfg)
+                {
                     candidates.extend(
-                        iis::installed_sources(&inv, &cfg.general.store, s.label())
+                        iis::installed_sources(&inv, store, s.label())
                             .into_iter()
                             .filter(|i| !certs.iter().any(|c| c.info.thumbprint.eq_ignore_ascii_case(&i.info.thumbprint))),
                     );
@@ -607,7 +602,7 @@ impl App {
                         records.extend(changes.iter().map(|c| record(c, "planned", String::new())));
                         continue;
                     }
-                    match iis::deploy(&target, src, &changes, &opts) {
+                    match targets::deploy(s, &self.paths, src, &changes, &opts) {
                         Ok(r) => {
                             let mut detail = r.warnings.join("; ");
                             if !r.verify_error.is_empty() {
@@ -624,7 +619,7 @@ impl App {
                                 ("rolled-back", "auto-rolled-back")
                             } else if !r.verify_error.is_empty() {
                                 ("failed", "applied")
-                            } else if opts.verify {
+                            } else if opts.verify && !r.verify.is_empty() {
                                 ("applied", "verified")
                             } else {
                                 ("applied", "applied")
@@ -919,8 +914,8 @@ fn html_report(rows: &[CertRow], generated: i64) -> String {
     )
 }
 
-pub fn test_server(server: &Server, cfg: &Config) -> Result<Inventory, String> {
-    iis::inventory(&Target::from_server(server), &cfg.general.store, Duration::from_secs(cfg.general.timeout_seconds))
+pub fn test_server(server: &Server, cfg: &Config, paths: &Paths) -> Result<Inventory, String> {
+    targets::inventory(server, cfg, paths)
 }
 
 #[cfg(test)]
