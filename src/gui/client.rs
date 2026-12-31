@@ -67,6 +67,7 @@ impl Client {
 #[derive(Clone, Debug, Deserialize, Default)]
 #[serde(default)]
 pub struct UiServer {
+    pub kind: String,
     pub name: String,
     pub host: String,
     pub enabled: bool,

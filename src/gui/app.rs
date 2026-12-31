@@ -29,7 +29,7 @@ pub enum Msg {
     Inbox(Result<InboxData, String>),
     Requests(Result<Vec<CsrRequest>, String>),
     CsrCreated(Result<CsrRequest, String>),
-    ServerTest(Result<String, String>),
+    ServerTest(Result<(String, Vec<String>), String>),
     Done(Result<String, String>),
     Plan(Result<RunSummary, String>),
 }
@@ -70,6 +70,27 @@ pub struct ServerEdit {
     pub new_site: String,
     pub testing: bool,
     pub test: Option<Result<String, String>>,
+    pub scan_after: bool,
+    pub sites_requested: bool,
+    pub key_file: String,
+    pub key_error: Option<String>,
+}
+
+impl ServerEdit {
+    pub fn new(index: Option<usize>, server: Server, known_sites: Vec<String>, scan_after: bool) -> ServerEdit {
+        ServerEdit {
+            index,
+            server,
+            known_sites,
+            new_site: String::new(),
+            testing: false,
+            test: None,
+            scan_after,
+            sites_requested: false,
+            key_file: String::new(),
+            key_error: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -413,7 +434,15 @@ impl CertSyncApp {
                 Msg::ServerTest(r) => {
                     if let Some(ed) = &mut self.server_edit {
                         ed.testing = false;
-                        ed.test = Some(r);
+                        ed.test = Some(r.map(|(text, sites)| {
+                            for site in sites {
+                                if !ed.known_sites.iter().any(|k| k.eq_ignore_ascii_case(&site)) {
+                                    ed.known_sites.push(site);
+                                }
+                            }
+                            ed.known_sites.sort_by_key(|s| s.to_lowercase());
+                            text
+                        }));
                     }
                 }
                 Msg::Done(r) => {

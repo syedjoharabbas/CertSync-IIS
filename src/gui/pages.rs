@@ -1,7 +1,8 @@
 use crate::app::{CertSyncApp, Confirm, Msg, ServerEdit};
-use crate::client::UiCert;
+use crate::client::{UiCert, UiServer};
 use crate::theme::{self, crit, head, icons, ink, ink2, meta, muted, ok, warn};
-use certsync::config::Server;
+use certsync::config::{Deployment, Server, ServerKind};
+use certsync::iis::Binding;
 use eframe::egui::{self, RichText, Ui};
 use serde_json::{Value, json};
 
@@ -74,6 +75,106 @@ fn alert_parts(message: &str) -> (Option<(&str, &str, i64)>, Vec<String>) {
         Vec::new()
     };
     (cert, sites)
+}
+
+fn kind_of(kind: &str) -> ServerKind {
+    match kind {
+        "npm" => ServerKind::Npm,
+        "ssh" => ServerKind::Ssh,
+        _ => ServerKind::Iis,
+    }
+}
+
+fn noun(kind: ServerKind) -> (&'static str, &'static str) {
+    match kind {
+        ServerKind::Iis => ("site", "sites"),
+        ServerKind::Npm => ("host", "hosts"),
+        ServerKind::Ssh => ("location", "locations"),
+    }
+}
+
+fn sync_cell(ui: &mut Ui, srv: &UiServer, b: &Binding) {
+    if !b.managed_by.is_empty() {
+        ui.label(RichText::new("No").color(muted())).on_hover_text(format!("{}; CertSync leaves it alone", theme::sentence(&b.managed_by)));
+    } else if srv.sync_all_sites || srv.sync_sites.iter().any(|x| x.eq_ignore_ascii_case(&b.site)) {
+        ui.label(RichText::new("Yes").color(ok()));
+    } else {
+        ui.label(RichText::new("No").color(muted())).on_hover_text("Not selected for sync on this server; still monitored");
+    }
+}
+
+fn binding_table(ui: &mut Ui, i: usize, srv: &UiServer, kind: ServerKind, copied: &mut Option<String>) {
+    let (cols, names): (&[f32], &[&str]) = match kind {
+        ServerKind::Iis => (&[0.26, 0.34, 56.0, 56.0, 0.40], &["Site", "Binding", "SNI", "Sync", "Certificate"]),
+        ServerKind::Npm => (&[0.20, 0.30, 0.22, 56.0, 0.28], &["Host", "Names", "Renewed by", "Sync", "Certificate"]),
+        ServerKind::Ssh => (&[0.22, 0.40, 56.0, 0.38], &["Location", "File", "Sync", "Certificate"]),
+    };
+    theme::table(ui, &format!("b{i}"), cols).header(30.0, |mut r| head(&mut r, names)).body(|mut body| {
+        for b in &srv.bindings {
+            body.row(ROW, |mut r| {
+                r.col(|ui| {
+                    ui.label(&b.site);
+                });
+                match kind {
+                    ServerKind::Iis => {
+                        r.col(|ui| copyable(ui, RichText::new(&b.binding).monospace(), &b.binding));
+                        r.col(|ui| {
+                            ui.label(if b.ccs { "CCS" } else if b.sni { "Yes" } else { "No" });
+                        });
+                    }
+                    ServerKind::Npm => {
+                        r.col(|ui| {
+                            let names = if b.names.is_empty() { b.host.clone() } else { b.names.join(", ") };
+                            let r = ui.label(&names).on_hover_text(format!("{names}\n{}", b.binding));
+                            theme::copy_menu(&r, &names);
+                        });
+                        r.col(|ui| {
+                            if b.managed_by.is_empty() {
+                                ui.label("CertSync");
+                            } else {
+                                ui.label(RichText::new(&b.managed_by).color(ink2())).on_hover_text(&b.managed_by);
+                            }
+                        });
+                    }
+                    ServerKind::Ssh => {
+                        r.col(|ui| {
+                            let r = ui.label(RichText::new(&b.binding).monospace()).on_hover_text(&b.binding);
+                            theme::copy_menu(&r, &b.binding);
+                        });
+                    }
+                }
+                r.col(|ui| sync_cell(ui, srv, b));
+                r.col(|ui| {
+                    if thumb(ui, &b.thumbprint, 40) {
+                        *copied = Some(b.thumbprint.clone());
+                    }
+                });
+            });
+        }
+    });
+}
+
+/// Reads an SSH private key file as text, with line endings ssh.exe accepts.
+fn read_key(path: &std::path::Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    if bytes.len() > 64 * 1024 {
+        return Err("That file is too large to be a private key.".into());
+    }
+    let text = String::from_utf8(bytes).map_err(|_| "That file isn't a private key in text form (OpenSSH or PEM).".to_string())?;
+    if text.contains("PuTTY-User-Key-File") {
+        return Err("That's a PuTTY key. Export it with PuTTYgen (Conversions > Export OpenSSH key) and choose that file.".into());
+    }
+    if !text.contains("PRIVATE KEY") {
+        return Err("That file isn't a private key. Choose the private key (e.g. id_ed25519), not the .pub file.".into());
+    }
+    if text.contains("ENCRYPTED") {
+        return Err("That key has a passphrase. CertSync needs a key without one.".into());
+    }
+    let mut key = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    if !key.ends_with('\n') {
+        key.push('\n');
+    }
+    Ok(key)
 }
 
 impl CertSyncApp {
@@ -212,7 +313,7 @@ impl CertSyncApp {
 
     pub fn page_certificates(&mut self, ui: &mut Ui) {
         let Some(s) = self.state.clone() else { return };
-        theme::page_header(ui, "Certificates", "Every certificate bound in IIS, plus the TLS endpoints you probe.", |_| {});
+        theme::page_header(ui, "Certificates", "Every certificate in use on your servers, plus the TLS endpoints you probe.", |_| {});
         let (query, filter) = (&mut self.cert_query, &mut self.cert_filter);
         let tools = |ui: &mut Ui| {
             let w = theme::text_width(ui, 380.0);
@@ -464,17 +565,23 @@ impl CertSyncApp {
 
     pub fn page_servers(&mut self, ui: &mut Ui) {
         let Some(s) = self.state.clone() else { return };
-        theme::page_header(ui, "Servers", "IIS servers CertSync reads and updates. Use \"localhost\" for this machine; any other host is managed over WinRM.", |ui| {
-            if theme::icon_button(ui, icons::ADD, "Add server").clicked() {
-                self.server_edit = Some(ServerEdit { index: None, server: Server::default(), known_sites: Vec::new(), new_site: String::new(), testing: false, test: None });
-            }
-        });
+        theme::page_header(
+            ui,
+            "Servers",
+            "Servers CertSync reads and updates: IIS on this machine (\"localhost\") or over WinRM, Nginx Proxy Manager, and Linux or Docker hosts over SSH.",
+            |ui| {
+                if theme::icon_button(ui, icons::ADD, "Add server").clicked() {
+                    self.server_edit = Some(ServerEdit::new(None, Server::default(), Vec::new(), false));
+                }
+            },
+        );
         if s.servers.is_empty() {
             empty(ui, "No servers yet. Add one to get started.");
         }
         let mut copied = None;
         for (i, srv) in s.servers.iter().enumerate() {
             let open = self.open_server == Some(i);
+            let kind = kind_of(&srv.kind);
             theme::card(ui, |ui| {
                 egui::Sides::new().height(32.0).shrink_left().show(
                     ui,
@@ -494,10 +601,14 @@ impl CertSyncApp {
                                     theme::badge(ui, "disabled", "disabled");
                                 }
                             });
-                            let mode = if srv.local { "this machine" } else { "remote (WinRM)" };
-                            let iis = if srv.status == "ok" && !srv.iis { " · IIS not installed" } else { "" };
-                            copyable(ui, meta(format!("{} · {mode} · {} HTTPS binding(s) · checked {}{iis}", srv.host, srv.bindings.len(), theme::relative(srv.checked, s.now))), &srv.host);
-                            let scope = if srv.sync_all_sites { "Sync updates all sites".to_string() } else { format!("Sync updates only {}", srv.sync_sites.join(", ")) };
+                            let (mode, count) = match kind {
+                                ServerKind::Iis => (if srv.local { "this machine" } else { "remote (WinRM)" }, "HTTPS binding(s)"),
+                                ServerKind::Npm => ("Nginx Proxy Manager", "proxy host(s)"),
+                                ServerKind::Ssh => ("SSH", "certificate location(s)"),
+                            };
+                            let iis = if kind == ServerKind::Iis && srv.status == "ok" && !srv.iis { " · IIS not installed" } else { "" };
+                            copyable(ui, meta(format!("{} · {mode} · {} {count} · checked {}{iis}", srv.host, srv.bindings.len(), theme::relative(srv.checked, s.now))), &srv.host);
+                            let scope = if srv.sync_all_sites { format!("Sync updates all {}", noun(kind).1) } else { format!("Sync updates only {}", srv.sync_sites.join(", ")) };
                             ui.label(RichText::new(scope).size(13.0).color(ink2()));
                             if !srv.error.is_empty() {
                                 copyable(ui, RichText::new(&srv.error).size(13.0).color(crit()), &srv.error);
@@ -519,16 +630,15 @@ impl CertSyncApp {
                                 }
                             }
                             known_sites.sort_by_key(|s| s.to_lowercase());
-                            self.server_edit = Some(ServerEdit {
-                                index: cfg.servers.iter().position(|x| x.label() == srv.name),
-                                server: server.clone(),
-                                known_sites,
-                                new_site: String::new(),
-                                testing: false,
-                                test: None,
-                            });
+                            let index = cfg.servers.iter().position(|x| x.label() == srv.name);
+                            self.server_edit = Some(ServerEdit::new(index, server.clone(), known_sites, false));
                         }
-                        if theme::small_button(ui, if open { "Hide bindings" } else { "Bindings" }).clicked() {
+                        let (show, hide) = match kind {
+                            ServerKind::Iis => ("Bindings", "Hide bindings"),
+                            ServerKind::Npm => ("Hosts", "Hide hosts"),
+                            ServerKind::Ssh => ("Locations", "Hide locations"),
+                        };
+                        if theme::small_button(ui, if open { hide } else { show }).clicked() {
                             self.open_server = if open { None } else { Some(i) };
                         }
                     },
@@ -536,36 +646,16 @@ impl CertSyncApp {
                 if open {
                     ui.add_space(12.0);
                     if srv.bindings.is_empty() {
-                        theme::hint(ui, "No HTTPS bindings.");
+                        theme::hint(
+                            ui,
+                            match kind {
+                                ServerKind::Iis => "No HTTPS bindings.",
+                                ServerKind::Npm => "No hosts with a certificate.",
+                                ServerKind::Ssh => "No certificate locations.",
+                            },
+                        );
                     } else {
-                        theme::wide(ui, |ui| {
-                            let cols = [0.26, 0.34, 56.0, 56.0, 0.40];
-                            theme::table(ui, &format!("b{i}"), &cols).header(30.0, |mut r| head(&mut r, &["Site", "Binding", "SNI", "Sync", "Certificate"])).body(|mut body| {
-                                for b in &srv.bindings {
-                                    body.row(ROW, |mut r| {
-                                        r.col(|ui| {
-                                            ui.label(&b.site);
-                                        });
-                                        r.col(|ui| copyable(ui, RichText::new(&b.binding).monospace(), &b.binding));
-                                        r.col(|ui| {
-                                            ui.label(if b.ccs { "CCS" } else if b.sni { "Yes" } else { "No" });
-                                        });
-                                        r.col(|ui| {
-                                            if srv.sync_all_sites || srv.sync_sites.iter().any(|x| x.eq_ignore_ascii_case(&b.site)) {
-                                                ui.label(RichText::new("Yes").color(ok()));
-                                            } else {
-                                                ui.label(RichText::new("No").color(muted())).on_hover_text("Not selected for sync on this server; still monitored");
-                                            }
-                                        });
-                                        r.col(|ui| {
-                                            if thumb(ui, &b.thumbprint, 40) {
-                                                copied = Some(b.thumbprint.clone());
-                                            }
-                                        });
-                                    });
-                                }
-                            });
-                        });
+                        theme::wide(ui, |ui| binding_table(ui, i, srv, kind, &mut copied));
                     }
                 }
             });
@@ -636,7 +726,8 @@ impl CertSyncApp {
         let Some(ed) = &mut self.server_edit else { return };
         let mut action = None;
         let heading = if ed.index.is_none() { "Add server" } else { "Edit server" };
-        let closed = theme::dialog(ctx, "server", 540.0, heading, |ui, footer| {
+        let width = if ed.server.kind == ServerKind::Ssh { 640.0 } else { 540.0 };
+        let closed = theme::dialog(ctx, "server", width, heading, |ui, footer| {
             if footer {
                 if ui.add_enabled(!ed.testing, egui::Button::new("Test connection")).clicked() {
                     action = Some("test");
@@ -651,6 +742,20 @@ impl CertSyncApp {
                 });
                 return;
             }
+            let kinds = [(ServerKind::Iis, "IIS (Windows)"), (ServerKind::Npm, "Nginx Proxy Manager"), (ServerKind::Ssh, "Linux / Docker (SSH)")];
+            if theme::segmented(ui, &mut ed.server.kind, &kinds) {
+                ed.known_sites.clear();
+                ed.new_site.clear();
+                ed.test = None;
+                ed.sites_requested = false;
+                ed.key_error = None;
+                ed.server.port = 0;
+                if ed.server.kind == ServerKind::Ssh && ed.server.deployments.is_empty() {
+                    ed.server.deployments.push(Deployment::default());
+                }
+            }
+            ui.add_space(12.0);
+            let kind = ed.server.kind;
             let s = &mut ed.server;
             let text = |ui: &mut Ui, v: &mut String, hint: &str, password: bool| {
                 let w = theme::text_width(ui, 320.0);
@@ -660,28 +765,204 @@ impl CertSyncApp {
                     theme::text_field(ui, v, hint, w);
                 }
             };
-            theme::form_row(ui, "Display name", |ui| text(ui, &mut s.name, "e.g. WEB01", false));
-            theme::form_row(ui, "Host", |ui| text(ui, &mut s.host, "e.g. web01.corp.local or localhost", false));
-            theme::form_row(ui, "WinRM user", |ui| text(ui, &mut s.username, "Blank = the account CertSync runs as", false));
-            theme::form_row(ui, "WinRM password", |ui| text(ui, &mut s.password, "", true));
-            theme::form_row(ui, "WinRM port", |ui| {
-                ui.add(egui::DragValue::new(&mut s.port).range(0..=65535).custom_formatter(|v, _| if v == 0.0 { "default".into() } else { format!("{v}") }));
-            });
-            theme::form_row(ui, "", |ui| {
-                ui.checkbox(&mut s.use_ssl, "WinRM over HTTPS");
-                ui.checkbox(&mut s.enabled, "Enabled");
-            });
-            ui.add_space(12.0);
-            ui.label(theme::strong("Sites to update").color(ink()));
-            theme::hint(ui, "Expiry checks and alerts always cover every site. This only limits which sites a sync may change.");
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut s.sync_all_sites, true, "All sites");
-                ui.radio_value(&mut s.sync_all_sites, false, "Only the sites I select");
-            });
-            if !s.sync_all_sites {
-                if ed.known_sites.is_empty() {
-                    theme::hint(ui, "No sites found on this server yet. Save it and run a scan to pick from a list, or type a site name below.");
+            let name_hint = match kind {
+                ServerKind::Iis => "e.g. WEB01",
+                ServerKind::Npm => "e.g. Proxy",
+                ServerKind::Ssh => "e.g. DOCKER01",
+            };
+            theme::form_row(ui, "Display name", |ui| text(ui, &mut s.name, name_hint, false));
+            match kind {
+                ServerKind::Iis => {
+                    theme::form_row(ui, "Host", |ui| text(ui, &mut s.host, "e.g. web01.corp.local or localhost", false));
+                    theme::form_row(ui, "WinRM user", |ui| text(ui, &mut s.username, "Blank = the account CertSync runs as", false));
+                    theme::form_row(ui, "WinRM password", |ui| text(ui, &mut s.password, "", true));
+                    theme::form_row(ui, "WinRM port", |ui| {
+                        ui.add(egui::DragValue::new(&mut s.port).range(0..=65535).custom_formatter(|v, _| if v == 0.0 { "default".into() } else { format!("{v}") }));
+                    });
+                    theme::form_row(ui, "", |ui| {
+                        ui.checkbox(&mut s.use_ssl, "WinRM over HTTPS");
+                        ui.checkbox(&mut s.enabled, "Enabled");
+                    });
                 }
+                ServerKind::Npm => {
+                    theme::form_row(ui, "Admin URL", |ui| text(ui, &mut s.host, "http://10.0.0.5:81", false));
+                    let url = s.host.trim().to_ascii_lowercase();
+                    if !url.is_empty() && !url.starts_with("http://") && !url.starts_with("https://") {
+                        theme::form_row(ui, "", |ui| {
+                            ui.label(RichText::new("Start with http:// or https://").color(warn()).size(13.0));
+                        });
+                    }
+                    theme::form_row(ui, "Login email", |ui| text(ui, &mut s.username, "e.g. admin@example.com", false));
+                    theme::form_row(ui, "Password", |ui| text(ui, &mut s.password, "", true));
+                    theme::form_row(ui, "", |ui| {
+                        ui.checkbox(&mut s.enabled, "Enabled");
+                    });
+                }
+                ServerKind::Ssh => {
+                    theme::form_row(ui, "Host", |ui| text(ui, &mut s.host, "e.g. docker01.example.com", false));
+                    theme::form_row(ui, "Port", |ui| {
+                        ui.add(egui::DragValue::new(&mut s.port).range(0..=65535).custom_formatter(|v, _| if v == 0.0 { "22".into() } else { format!("{v}") }));
+                    });
+                    theme::form_row(ui, "User", |ui| text(ui, &mut s.username, "e.g. deploy", false));
+                    theme::form_row(ui, "Private key", |ui| {
+                        if ui.button("Choose key file…").clicked()
+                            && let Some(path) = rfd::FileDialog::new().set_title("Choose the SSH private key").pick_file()
+                        {
+                            match read_key(&path) {
+                                Ok(key) => {
+                                    s.private_key = key;
+                                    ed.key_file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                    ed.key_error = None;
+                                }
+                                Err(e) => ed.key_error = Some(e),
+                            }
+                        }
+                        let status = if s.private_key.is_empty() {
+                            "No key yet".to_string()
+                        } else if s.private_key == certsync::secret::MASK || certsync::secret::is_sealed(&s.private_key) {
+                            "Saved key (unchanged)".to_string()
+                        } else if ed.key_file.is_empty() {
+                            "Key loaded".to_string()
+                        } else {
+                            format!("Key loaded from {}", ed.key_file)
+                        };
+                        ui.label(meta(status));
+                    });
+                    if let Some(e) = &ed.key_error {
+                        theme::form_row(ui, "", |ui| {
+                            ui.add(egui::Label::new(RichText::new(e).color(crit()).size(13.0)).wrap());
+                        });
+                    }
+                    theme::form_row(ui, "", |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            ui.checkbox(&mut s.sudo, "Run commands with sudo (needs passwordless sudo)");
+                            ui.checkbox(&mut s.enabled, "Enabled");
+                        });
+                    });
+                    ui.add_space(12.0);
+                    ui.label(theme::strong("Certificate locations").color(ink()));
+                    theme::hint(ui, "Each file set on the host that holds a certificate, and the command that makes the app load a new one.");
+                    ui.add_space(4.0);
+                    let mut remove = None;
+                    for (n, d) in s.deployments.iter_mut().enumerate() {
+                        let frame = egui::Frame::new()
+                            .stroke(egui::Stroke::new(1.0, theme::line()))
+                            .corner_radius(egui::CornerRadius::same(8))
+                            .inner_margin(egui::Margin::same(12));
+                        frame.show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::Sides::new().height(28.0).shrink_left().truncate().show(
+                                ui,
+                                |ui| {
+                                    let title = if d.name.trim().is_empty() { format!("Location {}", n + 1) } else { d.name.trim().to_string() };
+                                    ui.label(theme::strong(title).color(ink()));
+                                },
+                                |ui| {
+                                    if theme::danger_button(ui, "Remove").clicked() {
+                                        remove = Some(n);
+                                    }
+                                },
+                            );
+                            let before = d.name.clone();
+                            let full = |ui: &mut Ui, v: &mut String, hint: &str| {
+                                theme::text_field(ui, v, hint, f32::INFINITY);
+                            };
+                            ui.columns(2, |c| {
+                                theme::field(&mut c[0], "Name", |ui| full(ui, &mut d.name, "e.g. shop"));
+                                theme::field(&mut c[1], "Reload command", |ui| full(ui, &mut d.reload, "e.g. docker restart web"));
+                                theme::field(&mut c[0], "Certificate file", |ui| full(ui, &mut d.cert_path, "e.g. /etc/nginx/ssl/shop.crt"));
+                                theme::field(&mut c[1], "Key file", |ui| full(ui, &mut d.key_path, "blank = in the certificate file"));
+                                theme::field(&mut c[0], "Chain file", |ui| full(ui, &mut d.chain_path, "blank = full chain in the certificate file"));
+                                theme::field(&mut c[1], "Check address", |ui| full(ui, &mut d.check, "optional, e.g. app.example.com:443"));
+                            });
+                            if d.name != before && !before.trim().is_empty() && !d.name.trim().is_empty() {
+                                for x in s.sync_sites.iter_mut().filter(|x| x.trim().eq_ignore_ascii_case(before.trim())) {
+                                    *x = d.name.trim().to_string();
+                                }
+                            }
+                            if [&d.cert_path, &d.key_path, &d.chain_path].iter().any(|p| !p.trim().is_empty() && !p.trim().starts_with('/')) {
+                                ui.label(RichText::new("Paths are on the Linux host and start with /").color(warn()).size(13.0));
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+                    if let Some(n) = remove {
+                        s.deployments.remove(n);
+                    }
+                    if theme::icon_button(ui, icons::ADD, "Add location").clicked() {
+                        s.deployments.push(Deployment::default());
+                    }
+                }
+            }
+            let (one, many) = noun(kind);
+            ui.add_space(12.0);
+            ui.label(theme::strong(format!("{} to update", theme::sentence(many))).color(ink()));
+            theme::hint(ui, &format!("Expiry checks and alerts always cover every {one}. This only limits which {many} a sync may change."));
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut s.sync_all_sites, true, format!("All {many}"));
+                ui.radio_value(&mut s.sync_all_sites, false, format!("Only the {many} I select"));
+            });
+            if kind == ServerKind::Npm {
+                theme::hint(ui, "Hosts on Let's Encrypt certificates are renewed by Nginx Proxy Manager and are never changed.");
+            }
+            if !s.sync_all_sites && kind == ServerKind::Ssh {
+                let mut names: Vec<String> = Vec::new();
+                for d in &s.deployments {
+                    let name = d.name.trim();
+                    if !name.is_empty() && !names.iter().any(|k| k.eq_ignore_ascii_case(name)) {
+                        names.push(name.to_string());
+                    }
+                }
+                if names.is_empty() {
+                    theme::hint(ui, "Name the locations above to choose from them.");
+                }
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for name in &names {
+                        let mut on = s.sync_sites.iter().any(|x| x.eq_ignore_ascii_case(name));
+                        if ui.checkbox(&mut on, name).changed() {
+                            s.sync_sites.retain(|x| !x.eq_ignore_ascii_case(name));
+                            if on {
+                                s.sync_sites.push(name.clone());
+                            }
+                        }
+                    }
+                });
+                if !names.is_empty() && !s.sync_sites.iter().any(|x| names.iter().any(|k| k.eq_ignore_ascii_case(x))) {
+                    ui.label(RichText::new("Select at least one location.").color(warn()).size(13.0));
+                }
+            } else if !s.sync_all_sites {
+                let has_host = !s.host.trim().is_empty();
+                let ready = has_host && (kind != ServerKind::Npm || (!s.username.trim().is_empty() && !s.password.is_empty()));
+                if ed.known_sites.is_empty() && ready && !ed.sites_requested && !ed.testing {
+                    action = Some("test");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ed.testing {
+                        ui.spinner();
+                        theme::hint(ui, &format!("Loading {many} from {}…", s.host.trim()));
+                    } else if !has_host {
+                        let field = if kind == ServerKind::Npm { "admin URL" } else { "host" };
+                        theme::hint(ui, &format!("Enter the {field} above to load its {many}."));
+                    } else if ed.known_sites.is_empty() {
+                        match &ed.test {
+                            Some(Err(_)) => theme::hint(ui, &format!("Couldn't load the {one} list. Check the connection settings above, then try again, or type a {one} name below.")),
+                            Some(Ok(_)) if kind == ServerKind::Npm => theme::hint(ui, "No proxy hosts with a certificate in Nginx Proxy Manager. Type a host name below."),
+                            Some(Ok(_)) => theme::hint(ui, "No sites with an HTTPS binding on this server. Type a site name below."),
+                            None => {}
+                        }
+                    }
+                    let label = if ed.known_sites.is_empty() { format!("Load {many}") } else { "Refresh list".to_string() };
+                    let tip = if kind == ServerKind::Npm {
+                        "Sign in to Nginx Proxy Manager and list its hosts that have a certificate"
+                    } else {
+                        "Connect to the server and list its sites that have HTTPS bindings"
+                    };
+                    if !ed.testing && ui.add_enabled(has_host, egui::Button::new(label)).on_hover_text(tip).clicked() {
+                        action = Some("test");
+                    }
+                });
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for site in &ed.known_sites {
@@ -696,9 +977,10 @@ impl CertSyncApp {
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    theme::text_field(ui, &mut ed.new_site, "e.g. Default Web Site", 220.0);
+                    let placeholder = if kind == ServerKind::Npm { "e.g. app.example.com" } else { "e.g. Default Web Site" };
+                    theme::text_field(ui, &mut ed.new_site, placeholder, 220.0);
                     let name = ed.new_site.trim().to_string();
-                    if ui.add_enabled(!name.is_empty(), egui::Button::new("Add site")).clicked() {
+                    if ui.add_enabled(!name.is_empty(), egui::Button::new(format!("Add {one}"))).clicked() {
                         if !ed.known_sites.iter().any(|k| k.eq_ignore_ascii_case(&name)) {
                             ed.known_sites.push(name.clone());
                         }
@@ -709,8 +991,15 @@ impl CertSyncApp {
                     }
                 });
                 if s.sync_sites.is_empty() {
-                    ui.label(RichText::new("Select at least one site.").color(warn()).size(13.0));
+                    ui.label(RichText::new(format!("Select at least one {one}.")).color(warn()).size(13.0));
                 }
+            }
+            if kind == ServerKind::Ssh {
+                ui.add_space(8.0);
+                theme::hint(
+                    ui,
+                    "Uses Windows' built-in ssh.exe with this key; the host key is remembered on the first connect. Files are rewritten in place, so Docker single-file mounts keep working, and the old files are kept as timestamped backups.",
+                );
             }
             ui.add_space(8.0);
             match &ed.test {
@@ -733,17 +1022,29 @@ impl CertSyncApp {
             Some("test") => {
                 let ed = self.server_edit.as_mut().unwrap();
                 ed.testing = true;
+                ed.sites_requested = true;
                 ed.test = None;
+                let kind = ed.server.kind;
                 let body = serde_json::to_value(&ed.server).unwrap_or(Value::Null);
                 self.request(move |c| {
                     Msg::ServerTest(c.post::<Value>("/api/servers/test", &body).and_then(|v| {
                         if v["ok"].as_bool() == Some(true) {
-                            Ok(format!(
-                                "Connected to {}: {}, {} certificate(s) in store.",
-                                v["computer"].as_str().unwrap_or("?"),
-                                if v["iis"].as_bool() == Some(true) { format!("{} HTTPS binding(s)", v["bindings"]) } else { "IIS not installed".into() },
-                                v["certs"]
-                            ))
+                            let sites: Vec<String> =
+                                v["sites"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
+                            let computer = v["computer"].as_str().unwrap_or("?");
+                            let text = match kind {
+                                ServerKind::Iis => {
+                                    let iis = if v["iis"].as_bool() == Some(true) {
+                                        format!("{} HTTPS site(s), {} HTTPS binding(s)", sites.len(), v["bindings"])
+                                    } else {
+                                        "IIS not installed".into()
+                                    };
+                                    format!("Connected to {computer}: {iis}, {} certificate(s) in store.", v["certs"])
+                                }
+                                ServerKind::Npm => format!("Connected to Nginx Proxy Manager: {} proxy host(s), {} certificate(s).", v["bindings"], v["certs"]),
+                                ServerKind::Ssh => format!("Connected to {computer}: {} certificate location(s) read.", v["bindings"]),
+                            };
+                            Ok((text, sites))
                         } else {
                             Err(v["error"].as_str().unwrap_or("failed").to_string())
                         }
@@ -753,13 +1054,22 @@ impl CertSyncApp {
             Some("save") => {
                 let ed = self.server_edit.as_ref().unwrap();
                 if ed.server.host.trim().is_empty() {
-                    self.toast("Host is required", true);
+                    let msg = if ed.server.kind == ServerKind::Npm { "Admin URL is required" } else { "Host is required" };
+                    self.toast(msg, true);
                     return;
                 }
                 if let Some(mut cfg) = self.cfg.clone() {
                     let mut s = ed.server.clone();
                     s.host = s.host.trim().to_string();
                     s.name = s.name.trim().to_string();
+                    if s.kind == ServerKind::Ssh {
+                        for d in &mut s.deployments {
+                            for v in [&mut d.name, &mut d.cert_path, &mut d.key_path, &mut d.chain_path, &mut d.reload, &mut d.check] {
+                                *v = v.trim().to_string();
+                            }
+                        }
+                        s.sync_sites.retain(|x| s.deployments.iter().any(|d| d.name.eq_ignore_ascii_case(x.trim())));
+                    }
                     match ed.index {
                         Some(i) if i < cfg.servers.len() => cfg.servers[i] = s,
                         _ => cfg.servers.push(s),
