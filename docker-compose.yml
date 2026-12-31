@@ -1,0 +1,20 @@
+services:
+  certsync:
+    image: joharabbas1996/certsync-manager:latest
+    container_name: certsync
+    hostname: certsync
+    restart: unless-stopped
+    ports:
+      - "7443:7443"
+    volumes:
+      - certsync-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  certsync-data:
