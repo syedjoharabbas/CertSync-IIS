@@ -59,6 +59,28 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// Like `write_atomic`, but on Linux only the owner may read the file.
+pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    let _ = fs::remove_file(&tmp);
+    let mut opt = OpenOptions::new();
+    opt.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opt, 0o600);
+    opt.open(&tmp)?.write_all(data)?;
+    fs::rename(&tmp, path)
+}
+
+pub fn computer_name() -> String {
+    #[cfg(windows)]
+    return std::env::var("COMPUTERNAME").unwrap_or_default();
+    #[cfg(not(windows))]
+    return fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
+}
+
 pub fn eq_ct(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
@@ -116,6 +138,12 @@ fn log(level: &'static str, msg: &str) {
 
 pub fn log_info(msg: &str) {
     log("info", msg)
+}
+/// Shown on the console only, never written to the log file or the Activity page.
+pub fn log_note(msg: &str) {
+    if logger().lock().unwrap_or_else(|p| p.into_inner()).echo {
+        eprintln!("{} [note] {msg}", iso(now()));
+    }
 }
 pub fn log_warn(msg: &str) {
     log("warn", msg)

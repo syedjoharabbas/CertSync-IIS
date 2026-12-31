@@ -209,7 +209,7 @@ impl App {
         let count = set.bindings.iter().filter(|b| !b.old_thumbprint.is_empty()).count();
         *self.running.lock().unwrap() = Some(format!("rollback of change {id}"));
         util::log_info(&format!("rolling back change {id} on {} ({count} binding(s))", set.server));
-        let result = targets::rollback(server, &self.paths, &set, &self.deploy_options(&cfg));
+        let result = targets::rollback(server, &cfg, &self.paths, &set, &self.deploy_options(&cfg));
         *self.running.lock().unwrap() = None;
         let r = result.inspect_err(|e| util::log_error(&format!("rollback of change {id} failed: {e}")))?;
 
@@ -604,7 +604,7 @@ impl App {
                         records.extend(changes.iter().map(|c| record(c, "planned", String::new())));
                         continue;
                     }
-                    match targets::deploy(s, &self.paths, src, &changes, &opts) {
+                    match targets::deploy(s, cfg, &self.paths, src, &changes, &opts) {
                         Ok(r) => {
                             let mut detail = r.warnings.join("; ");
                             if !r.verify_error.is_empty() {

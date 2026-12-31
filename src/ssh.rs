@@ -5,13 +5,13 @@ use crate::pfx::{self, PemParts};
 use crate::{secret, targets, util};
 use base64::Engine;
 use std::io::{Read, Write};
-use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const HEREDOC: &str = "CERTSYNC_EOF_5e2b";
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -19,6 +19,22 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+#[cfg(windows)]
+fn hidden(cmd: &mut Command) -> &mut Command {
+    std::os::windows::process::CommandExt::creation_flags(cmd, 0x0800_0000)
+}
+
+#[cfg(not(windows))]
+fn hidden(cmd: &mut Command) -> &mut Command {
+    cmd
+}
+
+#[cfg(not(windows))]
+pub fn ssh_exe() -> Option<PathBuf> {
+    ["/usr/bin/ssh", "/usr/local/bin/ssh"].iter().map(PathBuf::from).find(|p| p.exists())
+}
+
+#[cfg(windows)]
 pub fn ssh_exe() -> Option<PathBuf> {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let p = Path::new(&root).join(r"System32\OpenSSH\ssh.exe");
@@ -44,7 +60,7 @@ pub struct Shell {
 impl Shell {
     pub fn connect(server: &Server, paths: &Paths) -> Result<Shell, String> {
         let label = server.label().to_string();
-        let exe = ssh_exe().ok_or("ssh.exe was not found; install the Windows optional feature \"OpenSSH Client\"")?;
+        let exe = ssh_exe().ok_or(if cfg!(windows) { "ssh.exe was not found; install the Windows optional feature \"OpenSSH Client\"" } else { "ssh was not found; install the OpenSSH client" })?;
         let key = secret::reveal(&server.private_key).map_err(|e| format!("{label}: cannot read the saved SSH key: {e}"))?;
         if !key.contains("PRIVATE KEY") {
             return Err(format!("{label}: no SSH private key is saved for this server"));
@@ -89,12 +105,11 @@ impl Shell {
 
     /// Runs the script; output with an @@ERROR line is returned as Ok so the caller can report it.
     pub fn run(&self, script: &str, timeout: Duration) -> Result<String, String> {
-        let mut child = Command::new(&self.program)
+        let mut child = hidden(&mut Command::new(&self.program))
             .args(&self.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("{}: cannot start {}: {e}", self.label, self.program.display()))?;
         let mut stdin = child.stdin.take().unwrap();
@@ -137,7 +152,7 @@ impl Shell {
         let hint = if detail.contains("Permission denied (publickey") {
             " (the server did not accept the key; check the user name and authorized_keys, and that the key has no passphrase)"
         } else if detail.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-            " (the host key changed; if that is expected, remove its line from %ProgramData%\\CertSync Manager\\ssh\\known_hosts)"
+            " (the host key changed; if that is expected, remove its line from ssh/known_hosts in the data folder)"
         } else if detail.contains("sudo") && detail.contains("password") {
             " (sudo needs a password; allow this user passwordless sudo or turn sudo off)"
         } else {
@@ -154,28 +169,25 @@ fn write_key(paths: &Paths, key: &str) -> Result<KeyFile, String> {
     let path = dir.join(format!("ssh-{}-{}.key", std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
     let mut text = key.replace("\r\n", "\n").trim().to_string();
     text.push('\n');
-    std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
+    util::write_private(&path, text.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
     let file = KeyFile(path);
-    let locked = Command::new("icacls.exe")
-        .arg(&file.0)
-        .args(["/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if !locked {
+    #[cfg(windows)]
+    lock_key(&file.0)?;
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn lock_key(path: &Path) -> Result<(), String> {
+    let grant = |args: &[&str]| hidden(&mut Command::new("icacls.exe")).arg(path).args(args).output().is_ok_and(|o| o.status.success());
+    if !grant(&["/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F"]) {
         return Err("cannot restrict access to the temporary SSH key file".into());
     }
     if let (Ok(domain), Ok(user)) = (std::env::var("USERDOMAIN"), std::env::var("USERNAME"))
         && !user.ends_with('$')
     {
-        let _ = Command::new("icacls.exe")
-            .arg(&file.0)
-            .args(["/grant", &format!("{domain}\\{user}:F")])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+        grant(&["/grant", &format!("{domain}\\{user}:F")]);
     }
-    Ok(file)
+    Ok(())
 }
 
 pub fn inventory(server: &Server, paths: &Paths, timeout: Duration) -> Result<Inventory, String> {
@@ -552,7 +564,7 @@ mod tests {
     use super::*;
 
     fn git_sh() -> Option<PathBuf> {
-        [r"C:\Program Files\Git\usr\bin\sh.exe", r"C:\Program Files\Git\bin\sh.exe"].iter().map(PathBuf::from).find(|p| p.exists())
+        [r"C:\Program Files\Git\usr\bin\sh.exe", r"C:\Program Files\Git\bin\sh.exe", "/bin/sh"].iter().map(PathBuf::from).find(|p| p.exists())
     }
 
     fn unix(p: &Path) -> String {
@@ -737,7 +749,7 @@ mod tests {
         let dir = root.join("Cert Sync");
         let paths = Paths { config: dir.join("config.toml"), dir: dir.clone() };
         let seed = root.join("seed");
-        let made = Command::new(exe.with_file_name("ssh-keygen.exe")).args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&seed).status().unwrap();
+        let made = Command::new(exe.with_file_name(format!("ssh-keygen{}", std::env::consts::EXE_SUFFIX))).args(["-q", "-t", "ed25519", "-N", "", "-f"]).arg(&seed).status().unwrap();
         assert!(made.success());
         let key = std::fs::read_to_string(&seed).unwrap().replace('\n', "\r\n");
         let server = Server { host: "web01.example.test".into(), username: "deploy".into(), port: 2222, private_key: key, ..Default::default() };
@@ -747,7 +759,7 @@ mod tests {
         assert!(text.contains("cert sync/ssh/known_hosts"), "{text}{}", String::from_utf8_lossy(&out.stderr));
         assert!(text.contains("port 2222") && text.contains("user deploy") && text.contains("batchmode yes"), "{text}");
         let key_path = shell._key.as_ref().unwrap().0.clone();
-        let public = Command::new(exe.with_file_name("ssh-keygen.exe")).args(["-y", "-f"]).arg(&key_path).output().unwrap();
+        let public = Command::new(exe.with_file_name(format!("ssh-keygen{}", std::env::consts::EXE_SUFFIX))).args(["-y", "-f"]).arg(&key_path).output().unwrap();
         assert!(public.status.success(), "{}", String::from_utf8_lossy(&public.stderr));
         drop(shell);
         assert!(!key_path.exists());

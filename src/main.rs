@@ -2,7 +2,9 @@ use certsync::config::{self, Config, Paths};
 use certsync::engine::{self, App, Job, RunSummary};
 use certsync::iis::Health;
 use certsync::lookup::{self, LookupResult};
-use certsync::{alerts, ps, service, sources, util, web};
+#[cfg(windows)]
+use certsync::service;
+use certsync::{access, alerts, ps, sources, util, web};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,6 +25,8 @@ COMMANDS:
     rollback <id>      Put the bindings of change <id> back on their previous certificate
     release <id>       Allow a rolled-back certificate to be deployed again
     test-alert         Send a test alert to every enabled channel
+    user list | add <name> [--view-only] | delete <name>   Who may sign in with a browser
+    health             Exit code 0 when the engine is running
     config             Print the config and data folder locations
     service install [--account DOMAIN\\user --password ...]
     service uninstall | start | stop | status
@@ -62,17 +66,21 @@ fn real_main() -> Result<i32, String> {
             return Ok(0);
         }
         "version" | "--version" | "-V" => {
-            println!("certsync {}", env!("CARGO_PKG_VERSION"));
+            println!("certsyncmgr {}", env!("CARGO_PKG_VERSION"));
             return Ok(0);
         }
+        #[cfg(windows)]
         "service-run" => return service::run_as_service(config_path),
+        #[cfg(windows)]
         "service" => return service::manage(&rest, config_path),
+        "health" => return health(config_path),
+        #[cfg(windows)]
         "ui" => {
             let gui = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(certsync::GUI_EXE);
             std::process::Command::new(&gui).spawn().map_err(|e| format!("cannot start {}: {e}", gui.display()))?;
             return Ok(0);
         }
-        "run" | "sync" | "scan" | "check" | "lookup" | "test-alert" | "config" | "inbox" | "history" | "rollback" | "release" => {}
+        "run" | "sync" | "scan" | "check" | "lookup" | "test-alert" | "config" | "inbox" | "history" | "rollback" | "release" | "user" => {}
         other => return Err(format!("unknown command '{other}'. Run 'certsyncmgr help'.")),
     }
 
@@ -82,9 +90,12 @@ fn real_main() -> Result<i32, String> {
         println!("data folder : {}", paths.dir.display());
         return Ok(0);
     }
+    #[cfg(windows)]
     service::adopt_old_data(&paths)?;
     std::fs::create_dir_all(&paths.dir)
         .map_err(|e| format!("cannot create {} ({e}); run from an elevated prompt", paths.dir.display()))?;
+    #[cfg(not(windows))]
+    certsync::secret::init(&paths.dir)?;
     util::init_log(&paths.logs(), true);
     ps::init(&paths.run())?;
     let cfg = Config::load_or_init(&paths)?;
@@ -92,6 +103,7 @@ fn real_main() -> Result<i32, String> {
 
     match cmd.as_str() {
         "run" => run_foreground(app),
+        "user" => manage_user(&app.paths, &rest),
         "sync" => {
             let dry = rest.iter().any(|a| a == "--dry-run");
             let runs = app.run_job(Job::Sync { dry_run: dry, only: None })?;
@@ -205,6 +217,40 @@ fn real_main() -> Result<i32, String> {
         }
         _ => unreachable!(),
     }
+}
+
+/// Exit code 0 when the engine on this machine answers; used as the container health check.
+fn health(config: Option<PathBuf>) -> Result<i32, String> {
+    let cfg = Config::read(&Paths::resolve(config))?;
+    let addr = cfg.web.listen.parse().map_err(|_| "web.listen is invalid".to_string())?;
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3)).map_err(|e| format!("not running: {e}"))?;
+    Ok(0)
+}
+
+fn manage_user(paths: &Paths, rest: &[String]) -> Result<i32, String> {
+    let usage = "usage: certsyncmgr user list | add <name> [--view-only] | delete <name>   (add reads the password from standard input)";
+    match (rest.first().map(String::as_str), rest.get(1)) {
+        (Some("list"), _) => {
+            for u in access::users(paths) {
+                println!("{}{}", u.name, if u.read_only { "  (view only)" } else { "" });
+            }
+        }
+        (Some("add"), Some(name)) => {
+            eprint!("Password for {name}: ");
+            let mut pw = String::new();
+            std::io::stdin().read_line(&mut pw).map_err(|e| e.to_string())?;
+            access::set_user(paths, name, pw.trim_end_matches(['\r', '\n']), rest.iter().any(|a| a == "--view-only"))?;
+            access::audit(paths, "command line", "this computer", &format!("saved user {name}"));
+            println!("Saved {name}.");
+        }
+        (Some("delete"), Some(name)) => {
+            access::delete_user(paths, name)?;
+            access::audit(paths, "command line", "this computer", &format!("deleted user {name}"));
+            println!("Deleted {name}.");
+        }
+        _ => return Err(usage.into()),
+    }
+    Ok(0)
 }
 
 fn run_foreground(app: Arc<App>) -> Result<i32, String> {

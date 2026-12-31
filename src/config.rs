@@ -10,6 +10,9 @@ pub struct Config {
     pub web: Web,
     pub source: Source,
     pub alerts: Alerts,
+    pub access: Access,
+    pub helper: HelperServer,
+    pub helpers: Vec<Helper>,
     pub servers: Vec<Server>,
     pub endpoints: Vec<Endpoint>,
 }
@@ -63,6 +66,57 @@ impl Default for General {
 pub struct Web {
     pub listen: String,
     pub token: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Https {
+    #[default]
+    Auto,
+    Files,
+    Off,
+}
+
+/// Opening CertSync in a browser, from this or other machines.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Access {
+    pub enabled: bool,
+    pub listen: String,
+    pub https: Https,
+    pub cert_path: String,
+    pub key_path: String,
+}
+
+impl Default for Access {
+    fn default() -> Self {
+        Self { enabled: cfg!(not(windows)), listen: "0.0.0.0:7443".into(), https: Https::Auto, cert_path: String::new(), key_path: String::new() }
+    }
+}
+
+/// Lets a CertSync on another machine manage IIS through this one.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct HelperServer {
+    pub enabled: bool,
+    pub listen: String,
+    pub token: String,
+}
+
+impl Default for HelperServer {
+    fn default() -> Self {
+        Self { enabled: false, listen: "0.0.0.0:7444".into(), token: String::new() }
+    }
+}
+
+/// A Windows machine that runs the IIS work for this one.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Helper {
+    pub name: String,
+    pub url: String,
+    pub token: String,
+    pub fingerprint: String,
 }
 
 impl Default for Web {
@@ -248,6 +302,8 @@ pub enum ServerKind {
 #[serde(default)]
 pub struct Server {
     pub kind: ServerKind,
+    /// IIS: name of the Windows helper that reaches this server; empty = directly.
+    pub helper: String,
     pub name: String,
     /// IIS and SSH: host name. NPM: admin URL, e.g. http://10.0.0.5:81.
     pub host: String,
@@ -273,6 +329,7 @@ impl Default for Server {
     fn default() -> Self {
         Self {
             kind: ServerKind::Iis,
+            helper: String::new(),
             name: String::new(),
             host: String::new(),
             enabled: true,
@@ -393,6 +450,16 @@ pub struct Paths {
     pub config: PathBuf,
 }
 
+#[cfg(windows)]
+fn default_dir() -> PathBuf {
+    std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData")).join(DATA_DIR)
+}
+
+#[cfg(not(windows))]
+fn default_dir() -> PathBuf {
+    std::env::var_os("CERTSYNC_DATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/var/lib/certsync-manager"))
+}
+
 impl Paths {
     pub fn resolve(config_override: Option<PathBuf>) -> Self {
         match config_override {
@@ -401,8 +468,7 @@ impl Paths {
                 Self { dir, config }
             }
             None => {
-                let base = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-                let dir = base.join(DATA_DIR);
+                let dir = default_dir();
                 Self { config: dir.join("config.toml"), dir }
             }
         }
@@ -444,6 +510,7 @@ impl Config {
         if !paths.config.exists() {
             let mut cfg = Config::default();
             cfg.web.token = secret::seal(&util::random_token(24))?;
+            #[cfg(windows)]
             cfg.servers.push(Server { name: "This server".into(), host: "localhost".into(), ..Server::default() });
             cfg.save(paths)?;
             harden_dir(paths, None);
@@ -455,7 +522,12 @@ impl Config {
         if cfg.web.token.is_empty() {
             cfg.web.token = util::random_token(24);
         }
-        if cfg.seal_secrets()? {
+        let mut changed = false;
+        if cfg.helper.enabled && cfg.helper.token.is_empty() {
+            cfg.helper.token = util::random_token(32);
+            changed = true;
+        }
+        if cfg.seal_secrets()? || changed {
             cfg.save(paths)?;
         }
         cfg.validate()?;
@@ -470,7 +542,7 @@ impl Config {
 
     pub fn save(&self, paths: &Paths) -> Result<(), String> {
         let body = toml::to_string_pretty(self).map_err(|e| format!("serialize config: {e}"))?;
-        util::write_atomic(&paths.config, format!("{HEADER}{body}").as_bytes()).map_err(|e| format!("write config: {e}"))
+        util::write_private(&paths.config, format!("{HEADER}{body}").as_bytes()).map_err(|e| format!("write config: {e}"))
     }
 
     fn secrets_mut(&mut self) -> Vec<&mut String> {
@@ -479,7 +551,9 @@ impl Config {
             &mut self.source.folder.password,
             &mut self.alerts.email.password,
             &mut self.alerts.webhook.url,
+            &mut self.helper.token,
         ];
+        v.extend(self.helpers.iter_mut().map(|h| &mut h.token));
         for s in &mut self.servers {
             v.push(&mut s.password);
             v.push(&mut s.private_key);
@@ -517,6 +591,7 @@ impl Config {
             }
             s.validate_kind()?;
         }
+        self.validate_access()?;
         let mut names = std::collections::HashSet::new();
         for s in &self.servers {
             if !names.insert(s.label().to_ascii_lowercase()) {
@@ -534,6 +609,38 @@ impl Config {
         Ok(())
     }
 
+    fn validate_access(&self) -> Result<(), String> {
+        for (what, on, listen) in [("Browser access", self.access.enabled, &self.access.listen), ("Helper", self.helper.enabled, &self.helper.listen)] {
+            if on && listen.parse::<std::net::SocketAddr>().is_err() {
+                return Err(format!("{what}: '{listen}' is not an ip:port address, e.g. 0.0.0.0:7443"));
+            }
+        }
+        if self.access.enabled && self.access.https == Https::Files && (self.access.cert_path.trim().is_empty() || self.access.key_path.trim().is_empty()) {
+            return Err("Browser access: enter the certificate and key files".into());
+        }
+        let mut names = std::collections::HashSet::new();
+        for h in &self.helpers {
+            if h.name.trim().is_empty() || !names.insert(h.name.to_ascii_lowercase()) {
+                return Err("every Windows helper needs its own name".into());
+            }
+            if !h.url.trim().starts_with("https://") {
+                return Err(format!("helper '{}': the address must start with https://", h.name));
+            }
+            if h.fingerprint.chars().filter(char::is_ascii_hexdigit).count() != 64 {
+                return Err(format!("helper '{}': enter the certificate fingerprint shown on that machine", h.name));
+            }
+        }
+        for s in self.servers.iter().filter(|s| !s.helper.trim().is_empty()) {
+            if s.kind != ServerKind::Iis {
+                return Err(format!("server '{}': only IIS servers use a Windows helper", s.label()));
+            }
+            if !self.helpers.iter().any(|h| h.name.eq_ignore_ascii_case(s.helper.trim())) {
+                return Err(format!("server '{}' uses the Windows helper '{}', which does not exist", s.label(), s.helper));
+            }
+        }
+        Ok(())
+    }
+
     /// Copy for the UI with every secret replaced by a mask.
     pub fn masked(&self) -> Config {
         let mut c = self.clone();
@@ -543,23 +650,75 @@ impl Config {
         c
     }
 
+    /// Fills in masked secrets from the saved server. They stay with the address they were entered for, so a renamed
+    /// server keeps them and nobody can have a saved password sent to another machine.
+    pub fn restore_secrets(&self, s: &mut Server) -> Result<(), String> {
+        let same: Vec<&Server> =
+            self.servers.iter().filter(|o| o.kind == s.kind && o.host.trim().trim_end_matches('/').eq_ignore_ascii_case(s.host.trim().trim_end_matches('/'))).collect();
+        let old = same
+            .iter()
+            .find(|o| o.label().eq_ignore_ascii_case(s.label()))
+            .or_else(|| same.iter().find(|o| o.username.eq_ignore_ascii_case(&s.username)))
+            .copied();
+        let label = s.label().to_string();
+        let key = s.kind == ServerKind::Ssh;
+        for (what, used, value, saved) in [
+            ("password", !key, &mut s.password, old.map(|o| &o.password)),
+            ("private key", key, &mut s.private_key, old.map(|o| &o.private_key)),
+        ] {
+            if value == secret::MASK {
+                *value = match saved {
+                    Some(v) => v.clone(),
+                    None if used => return Err(format!("server '{label}': its address or type changed, so enter the {what} again")),
+                    None => String::new(),
+                };
+            }
+        }
+        Ok(())
+    }
+
+    pub fn restore_helper_token(&self, h: &mut Helper) -> Result<(), String> {
+        if h.token == secret::MASK {
+            let old = self.helpers.iter().find(|o| o.url.trim().eq_ignore_ascii_case(h.url.trim()));
+            h.token = old.map(|o| o.token.clone()).ok_or(format!("helper '{}': its address changed, so enter the pairing token again", h.name))?;
+        }
+        Ok(())
+    }
+
     /// Takes a config edited in the UI, keeping existing secrets wherever the mask came back.
     pub fn merge_from_ui(&self, mut incoming: Config) -> Result<Config, String> {
         incoming.web.token = secret::merge(&incoming.web.token, &self.web.token)?;
         incoming.source.folder.password = secret::merge(&incoming.source.folder.password, &self.source.folder.password)?;
+        if incoming.alerts.email.password == secret::MASK && !incoming.alerts.email.smtp_host.trim().eq_ignore_ascii_case(self.alerts.email.smtp_host.trim()) {
+            return Err("the SMTP host changed, so enter the email password again".into());
+        }
         incoming.alerts.email.password = secret::merge(&incoming.alerts.email.password, &self.alerts.email.password)?;
         incoming.alerts.webhook.url = secret::merge(&incoming.alerts.webhook.url, &self.alerts.webhook.url)?;
+        incoming.helper.token = secret::merge(&incoming.helper.token, &self.helper.token)?;
+        for h in &mut incoming.helpers {
+            self.restore_helper_token(h)?;
+            h.token = secret::seal(&h.token)?;
+        }
         for s in &mut incoming.servers {
-            let old = self.servers.iter().find(|o| o.kind == s.kind && o.label().eq_ignore_ascii_case(s.label()));
-            s.password = secret::merge(&s.password, old.map(|o| o.password.as_str()).unwrap_or(""))?;
-            s.private_key = secret::merge(&s.private_key, old.map(|o| o.private_key.as_str()).unwrap_or(""))?;
+            self.restore_secrets(s)?;
+            s.password = secret::seal(&s.password)?;
+            s.private_key = secret::seal(&s.private_key)?;
         }
         incoming.validate()?;
         Ok(incoming)
     }
 }
 
+#[cfg(not(windows))]
+pub fn harden_dir(paths: &Paths, _account: Option<&str>) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Err(e) = std::fs::set_permissions(&paths.dir, std::fs::Permissions::from_mode(0o700)) {
+        util::log_warn(&format!("could not restrict {}: {e}", paths.dir.display()));
+    }
+}
+
 /// Limits the data folder (config with sealed secrets, ACME keys, PFX files) to SYSTEM, Administrators and the service account.
+#[cfg(windows)]
 pub fn harden_dir(paths: &Paths, account: Option<&str>) {
     let dir = paths.dir.display().to_string();
     let mut args = vec![
@@ -627,7 +786,7 @@ mod tests {
     }
 
     #[test]
-    fn secrets_are_masked_kept_and_dropped_when_the_type_changes() {
+    fn saved_secrets_stay_with_their_address() {
         let server = Server { host: "web01".into(), password: secret::seal("pw").unwrap(), private_key: secret::seal("key").unwrap(), ..Default::default() };
         let cfg = Config { servers: vec![server], ..Default::default() };
         let ui = cfg.masked();
@@ -636,7 +795,24 @@ mod tests {
         assert_eq!(secret::reveal(&kept.servers[0].private_key).unwrap(), "key");
         let mut npm = ui;
         npm.servers[0] = Server { kind: ServerKind::Npm, name: "web01".into(), host: "http://web01:81".into(), username: "a".into(), ..npm.servers[0].clone() };
-        assert_eq!(cfg.merge_from_ui(npm).unwrap().servers[0].password, "");
+        assert!(cfg.merge_from_ui(npm).unwrap_err().contains("enter the password again"));
+
+        let edit = |f: fn(&mut Server)| {
+            let mut c = cfg.masked();
+            f(&mut c.servers[0]);
+            cfg.merge_from_ui(c).map(|c| secret::reveal(&c.servers[0].password).unwrap())
+        };
+        assert_eq!(edit(|s| s.name = "Renamed".into()).unwrap(), "pw");
+        assert!(edit(|s| s.host = "evil.example.test".into()).unwrap_err().contains("enter the password again"));
+        assert_eq!(edit(|s| (s.host, s.password) = ("web02".into(), "new".into())).unwrap(), "new");
+
+        let mut mail = cfg.clone();
+        mail.alerts.email.password = secret::seal("mail").unwrap();
+        mail.alerts.email.smtp_host = "smtp.example.test".into();
+        let mut moved = mail.masked();
+        assert!(mail.merge_from_ui(moved.clone()).is_ok());
+        moved.alerts.email.smtp_host = "evil.example.test".into();
+        assert!(mail.merge_from_ui(moved).is_err());
     }
 
     #[test]

@@ -165,7 +165,7 @@ pub fn notify(cfg: &AlertCfg, alerts: &[Alert]) -> Vec<String> {
     }
     let mut errors = Vec::new();
     let worst = alerts.iter().map(|a| a.level).max().unwrap_or(Level::Info);
-    let host = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let host = util::computer_name();
     let subject = format!("[CertSync Manager] {} {} alert(s) from {host}", alerts.len(), level_name(worst).to_lowercase());
 
     if cfg.webhook.enabled

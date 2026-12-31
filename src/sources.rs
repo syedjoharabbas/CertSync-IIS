@@ -100,7 +100,7 @@ fn from_master(cfg: &Config, out: &mut Collected) {
         .servers
         .iter()
         .find(|s| s.label().eq_ignore_ascii_case(m.server.trim()) || s.host.eq_ignore_ascii_case(m.server.trim()))
-        .map(Target::from_server)
+        .map(|s| Target::from_server(s, cfg))
         .unwrap_or_else(|| {
             let mut t = Target::local();
             t.label = m.server.clone();

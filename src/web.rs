@@ -20,10 +20,45 @@ pub fn check_listen(cfg: &Config) -> Result<SocketAddr, String> {
     }
     Ok(addr)
 }
+/// Starts browser access and the helper service, whichever are on; a problem with one doesn't stop the rest.
+fn listeners(app: &Arc<App>) -> Vec<std::thread::JoinHandle<()>> {
+    let cfg = app.config();
+    let mut out = Vec::new();
+    let mut start = |what: &'static str, listen: &str, cert: Result<Option<crate::httpd::OwnCert>, String>, handler: Arc<dyn crate::httpd::Handler>| {
+        let ready = listen.parse::<SocketAddr>().map_err(|e| e.to_string()).and_then(|a| cert.map(|c| (a, c)));
+        match ready {
+            Ok((addr, cert)) => {
+                let secure = cert.is_some();
+                let note = cert.as_ref().map_or(" (not encrypted)".into(), |c| format!(", certificate fingerprint {}", c.fingerprint));
+                util::log_info(&format!("{what} on {}{note}", crate::access::url(listen, secure)));
+                let app = app.clone();
+                out.push(std::thread::spawn(move || {
+                    if let Err(e) = crate::httpd::serve(addr, cert.map(|c| c.identity), handler, || app.stopping()) {
+                        util::log_error(&format!("{what}: {e}"));
+                    }
+                }));
+            }
+            Err(e) => util::log_error(&format!("{what}: {e}")),
+        }
+    };
+    if cfg.access.enabled {
+        let https = cfg.access.https != crate::config::Https::Off;
+        start("Browser access", &cfg.access.listen, crate::access::certificate(&cfg.access, &app.paths), Arc::new(crate::access::Service::new(app.clone(), https)));
+        if let Some(code) = crate::access::setup_code(&app.paths) {
+            util::log_note(&format!("First use: open the page in a browser and enter this setup code: {code}"));
+        }
+    }
+    if cfg.helper.enabled {
+        start("Helper for other machines", &cfg.helper.listen, crate::httpd::own_cert(&app.paths).map(Some), Arc::new(crate::helper::Service::new(app.clone())));
+    }
+    out
+}
+
 pub fn serve(app: Arc<App>) -> Result<(), String> {
     let addr = check_listen(&app.config())?;
     let server = Arc::new(tiny_http::Server::http(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?);
     util::log_info(&format!("API listening on http://{addr}/"));
+    let _public = listeners(&app);
 
     let watcher = {
         let (app, server) = (app.clone(), server.clone());
@@ -88,51 +123,69 @@ fn handle(app: &App, mut req: Request) {
         return fail(req, 400, "unreadable body");
     }
 
-    match (method, path.as_str()) {
-        (Method::Get, "/api/state") => send_json(req, 200, state_json(app)),
-        (Method::Get, "/api/config") => send_json(req, 200, json!(app.config().masked())),
-        (Method::Put, "/api/config") => match save_config(app, &body) {
-            Ok(v) => send_json(req, 200, v),
-            Err(e) => fail(req, 400, e),
+    if (&method, path.as_str()) == (&Method::Get, "/api/access") {
+        return send_json(req, 200, crate::access::overview(app));
+    }
+    let (code, v) = route(app, method.as_str(), &path, &body);
+    if code < 300
+        && let Some(what) = crate::access::describe(method.as_str(), &path, &body)
+    {
+        crate::access::audit(&app.paths, "desktop app", "this computer", &what);
+    }
+    send_json(req, code, v)
+}
+
+fn err(code: u16, msg: impl Into<String>) -> (u16, Value) {
+    (code, json!({ "error": msg.into() }))
+}
+
+/// The API shared by the desktop app and the browser; callers have already checked who is asking.
+pub fn route(app: &App, method: &str, path: &str, body: &str) -> (u16, Value) {
+    match (method, path) {
+        ("GET", "/api/state") => (200, state_json(app)),
+        ("GET", "/api/config") => (200, json!(app.config().masked())),
+        ("PUT", "/api/config") => match save_config(app, body) {
+            Ok(v) => (200, v),
+            Err(e) => err(400, e),
         },
-        (Method::Post, "/api/run") => {
-            let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        ("POST", "/api/run") => {
+            let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
             let only = match v.get("only") {
                 None | Some(Value::Null) => None,
                 Some(list) => match serde_json::from_value::<Vec<Selection>>(list.clone()) {
                     Ok(l) if !l.is_empty() => Some(l),
-                    Ok(_) => return fail(req, 400, "nothing selected"),
-                    Err(e) => return fail(req, 400, format!("bad selection: {e}")),
+                    Ok(_) => return err(400, "nothing selected"),
+                    Err(e) => return err(400, format!("bad selection: {e}")),
                 },
             };
             let job = match v["job"].as_str() {
                 Some("sync") => Job::Sync { dry_run: false, only },
                 Some("dryrun") => Job::Sync { dry_run: true, only },
                 Some("scan") => Job::Scan,
-                _ => return fail(req, 400, "job must be sync, dryrun or scan"),
+                _ => return err(400, "job must be sync, dryrun or scan"),
             };
             app.trigger(job);
-            send_json(req, 202, json!({ "queued": true }))
+            (202, json!({ "queued": true }))
         }
-        (Method::Post, "/api/plan") => match app.run_job(Job::Plan) {
-            Ok(mut runs) => send_json(req, 200, json!(runs.pop())),
-            Err(e) => fail(req, 409, e),
+        ("POST", "/api/plan") => match app.run_job(Job::Plan) {
+            Ok(mut runs) => (200, json!(runs.pop())),
+            Err(e) => err(409, e),
         },
-        (Method::Post, "/api/alerts/ack") => {
+        ("POST", "/api/alerts/ack") => {
             #[derive(Deserialize, Default)]
             #[serde(default)]
             struct Ack {
                 ids: Vec<u64>,
             }
-            let ack: Ack = serde_json::from_str(&body).unwrap_or_default();
+            let ack: Ack = serde_json::from_str(body).unwrap_or_default();
             app.with_alerts(|s| s.acknowledge(&ack.ids));
-            send_json(req, 200, json!({ "ok": true }))
+            (200, json!({ "ok": true }))
         }
-        (Method::Post, "/api/alerts/clear") => {
+        ("POST", "/api/alerts/clear") => {
             app.with_alerts(|s| s.clear_closed());
-            send_json(req, 200, json!({ "ok": true }))
+            (200, json!({ "ok": true }))
         }
-        (Method::Post, "/api/alerts/test") => {
+        ("POST", "/api/alerts/test") => {
             let cfg = app.config();
             let alert = app.with_alerts(|s| {
                 s.raise(
@@ -148,20 +201,16 @@ fn handle(app: &App, mut req: Request) {
                 )
             });
             let errors = crate::alerts::notify(&cfg.alerts, &alert.into_iter().collect::<Vec<_>>());
-            send_json(req, 200, json!({ "ok": errors.is_empty(), "errors": errors }))
+            (200, json!({ "ok": errors.is_empty(), "errors": errors }))
         }
-        (Method::Post, "/api/servers/test") => {
+        ("POST", "/api/servers/test") => {
             let cfg = app.config();
-            let mut server: Server = match serde_json::from_str(&body) {
+            let mut server: Server = match serde_json::from_str(body) {
                 Ok(s) => s,
-                Err(e) => return fail(req, 400, format!("bad server: {e}")),
+                Err(e) => return err(400, format!("bad server: {e}")),
             };
-            let saved = cfg.servers.iter().find(|s| s.kind == server.kind && s.label().eq_ignore_ascii_case(server.label()));
-            if server.password == secret::MASK {
-                server.password = saved.map(|s| s.password.clone()).unwrap_or_default();
-            }
-            if server.private_key == secret::MASK {
-                server.private_key = saved.map(|s| s.private_key.clone()).unwrap_or_default();
+            if let Err(e) = cfg.restore_secrets(&mut server) {
+                return (200, json!({ "ok": false, "error": e }));
             }
             match engine::test_server(&server, &cfg, &app.paths) {
                 Ok(inv) => {
@@ -172,67 +221,91 @@ fn handle(app: &App, mut req: Request) {
                         }
                     }
                     sites.sort_by_key(|s| s.to_lowercase());
-                    send_json(
-                        req,
-                        200,
-                        json!({ "ok": true, "kind": server.kind, "computer": inv.computer, "iis": inv.iis, "bindings": inv.bindings.len(), "certs": inv.certs.len(), "sites": sites }),
+                    (200, json!({ "ok": true, "kind": server.kind, "computer": inv.computer, "iis": inv.iis, "bindings": inv.bindings.len(), "certs": inv.certs.len(), "sites": sites }),
                     )
                 }
-                Err(e) => send_json(req, 200, json!({ "ok": false, "error": e })),
+                Err(e) => (200, json!({ "ok": false, "error": e })),
             }
         }
-        (Method::Post, "/api/lookup") => {
-            let query = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["query"].as_str().map(String::from)).unwrap_or_default();
+        ("POST", "/api/lookup") => {
+            let query = serde_json::from_str::<Value>(body).ok().and_then(|v| v["query"].as_str().map(String::from)).unwrap_or_default();
             match crate::lookup::lookup(app, &query) {
-                Ok(r) => send_json(req, 200, json!(r)),
-                Err(e) => fail(req, 400, e),
+                Ok(r) => (200, json!(r)),
+                Err(e) => err(400, e),
             }
         }
-        (Method::Get, "/api/inbox") => send_json(req, 200, inbox_json(app)),
-        (Method::Post, "/api/inbox/upload") => match upload(app, &body) {
+        ("POST", "/api/helpers/test") => match serde_json::from_str::<crate::config::Helper>(body) {
+            Ok(mut h) => {
+                if let Err(e) = app.config().restore_helper_token(&mut h) {
+                    return (200, json!({ "ok": false, "error": e }));
+                }
+                (200, crate::helper::test(&h))
+            }
+            Err(e) => err(400, format!("bad helper: {e}")),
+        },
+        ("GET", "/api/users") => {
+            let list: Vec<Value> = crate::access::users(&app.paths).iter().map(|u| json!({ "name": u.name, "read_only": u.read_only })).collect();
+            (200, json!(list))
+        }
+        ("POST", "/api/users") | ("POST", "/api/users/delete") => {
+            let v: Value = serde_json::from_str(body).unwrap_or_default();
+            let name = v["name"].as_str().unwrap_or_default();
+            let r = if path.ends_with("delete") {
+                crate::access::delete_user(&app.paths, name)
+            } else {
+                crate::access::set_user(&app.paths, name, v["password"].as_str().unwrap_or_default(), v["read_only"].as_bool().unwrap_or(false))
+            };
+            match r {
+                Ok(()) => (200, json!({ "ok": true })),
+                Err(e) => err(400, e),
+            }
+        }
+        ("GET", "/api/audit") => (200, json!(crate::access::audit_log(&app.paths))),
+        ("GET", "/api/inbox") => (200, inbox_json(app)),
+        ("POST", "/api/inbox/upload") => match upload(app, body) {
             Ok(n) => {
                 let mut v = inbox_json(app);
                 v["saved"] = json!(n);
-                send_json(req, 200, v)
+                (200, v)
             }
-            Err(e) => fail(req, 400, e),
+            Err(e) => err(400, e),
         },
-        (Method::Post, "/api/inbox/delete") => {
-            let file = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["file"].as_str().map(String::from)).unwrap_or_default();
+        ("POST", "/api/inbox/delete") => {
+            let file = serde_json::from_str::<Value>(body).ok().and_then(|v| v["file"].as_str().map(String::from)).unwrap_or_default();
             match delete_upload(app, &file) {
-                Ok(()) => send_json(req, 200, inbox_json(app)),
-                Err(e) => fail(req, 400, e),
+                Ok(()) => (200, inbox_json(app)),
+                Err(e) => err(400, e),
             }
         }
-        (Method::Get, "/api/requests") => send_json(req, 200, json!(requests::list(&app.paths.dir))),
-        (Method::Post, "/api/requests") => match serde_json::from_str::<requests::NewRequest>(&body)
+        ("GET", "/api/requests") => (200, json!(requests::list(&app.paths.dir))),
+        ("POST", "/api/requests") => match serde_json::from_str::<requests::NewRequest>(body)
             .map_err(|e| format!("invalid request: {e}"))
             .and_then(|n| requests::create(&app.paths.dir, n))
         {
             Ok(mut r) => {
                 r.key.clear();
-                send_json(req, 200, json!(r))
+                (200, json!(r))
             }
-            Err(e) => fail(req, 400, e),
+            Err(e) => err(400, e),
         },
-        (Method::Post, "/api/requests/delete") => {
-            let id = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["id"].as_str().map(String::from)).unwrap_or_default();
+        ("POST", "/api/requests/delete") => {
+            let id = serde_json::from_str::<Value>(body).ok().and_then(|v| v["id"].as_str().map(String::from)).unwrap_or_default();
             match requests::delete(&app.paths.dir, &id) {
-                Ok(()) => send_json(req, 200, json!({ "ok": true })),
-                Err(e) => fail(req, 400, e),
+                Ok(()) => (200, json!({ "ok": true })),
+                Err(e) => err(400, e),
             }
         }
-        (Method::Post, "/api/history/rollback") | (Method::Post, "/api/history/release") => {
-            let Some(id) = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["id"].as_u64()) else {
-                return fail(req, 400, "id required");
+        ("POST", "/api/history/rollback") | ("POST", "/api/history/release") => {
+            let Some(id) = serde_json::from_str::<Value>(body).ok().and_then(|v| v["id"].as_u64()) else {
+                return err(400, "id required");
             };
             let r = if path.ends_with("rollback") { app.rollback(id).map(|s| json!(s)) } else { app.release(id).map(|_| json!({ "ok": true })) };
             match r {
-                Ok(v) => send_json(req, 200, v),
-                Err(e) => fail(req, 409, e),
+                Ok(v) => (200, v),
+                Err(e) => err(409, e),
             }
         }
-        _ => fail(req, 404, "not found"),
+        _ => err(404, "not found"),
     }
 }
 
@@ -300,10 +373,13 @@ fn delete_upload(app: &App, file: &str) -> Result<(), String> {
 fn save_config(app: &App, body: &str) -> Result<Value, String> {
     let incoming: Config = serde_json::from_str(body).map_err(|e| format!("invalid settings: {e}"))?;
     let mut guard = app.cfg.write().unwrap();
-    let merged = guard.merge_from_ui(incoming)?;
+    let mut merged = guard.merge_from_ui(incoming)?;
+    if merged.helper.enabled && merged.helper.token.is_empty() {
+        merged.helper.token = secret::seal(&util::random_token(32))?;
+    }
     crate::web::check_listen(&merged)?;
     merged.save(&app.paths)?;
-    let restart = merged.web.listen != guard.web.listen || merged.web.token != guard.web.token;
+    let restart = merged.web.listen != guard.web.listen || merged.web.token != guard.web.token || merged.access != guard.access || merged.helper != guard.helper;
     let monitored = |c: &Config| c.servers.iter().map(|s| (s.label().to_string(), s.unmonitored_sites.clone())).filter(|(_, u)| !u.is_empty()).collect::<Vec<_>>();
     let rescan = monitored(&merged) != monitored(&guard);
     *guard = merged;
@@ -351,7 +427,8 @@ fn state_json(app: &App) -> Value {
     log.reverse();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "computer": std::env::var("COMPUTERNAME").unwrap_or_default(),
+        "computer": util::computer_name(),
+        "platform": if cfg!(windows) { "windows" } else { "linux" },
         "now": util::now(),
         "running": *app.running.lock().unwrap(),
         "next_run": state.next_run,

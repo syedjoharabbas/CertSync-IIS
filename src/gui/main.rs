@@ -1,15 +1,25 @@
-#![windows_subsystem = "windows"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(windows)]
 mod app;
+#[cfg(windows)]
 mod backend;
+#[cfg(windows)]
 mod board;
+#[cfg(windows)]
 mod client;
+#[cfg(windows)]
 mod find;
+#[cfg(windows)]
 mod pages;
+#[cfg(windows)]
 mod review;
+#[cfg(windows)]
 mod settings;
+#[cfg(windows)]
 mod theme;
 
+#[cfg(windows)]
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -20,4 +30,9 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("CertSync Manager", options, Box::new(|cc| Ok(Box::new(app::CertSyncApp::new(cc)))))
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("The desktop app is for Windows; use certsyncmgr and a browser instead.");
 }

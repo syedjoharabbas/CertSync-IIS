@@ -149,6 +149,7 @@ mod tests {
         assert!(inspect(&pfx, "wrong").is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn windows_can_import_built_pfx() {
         let ec = crate::keys::generate_key(crate::keys::KeyType::EcP256).unwrap();
@@ -158,6 +159,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     fn assert_windows_import(pkcs8: &[u8], alg: &'static rcgen::SignatureAlgorithm, n: usize) {
         let ca_key = rcgen::KeyPair::generate().unwrap();
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();

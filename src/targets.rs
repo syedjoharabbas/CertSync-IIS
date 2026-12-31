@@ -10,7 +10,7 @@ use std::time::Duration;
 pub fn inventory(server: &Server, cfg: &Config, paths: &Paths) -> Result<Inventory, String> {
     let timeout = Duration::from_secs(cfg.general.timeout_seconds);
     match server.kind {
-        ServerKind::Iis => iis::inventory(&Target::from_server(server), &cfg.general.store, timeout),
+        ServerKind::Iis => iis::inventory(&Target::from_server(server, cfg), &cfg.general.store, timeout),
         ServerKind::Npm => npm::inventory(server, timeout),
         ServerKind::Ssh => ssh::inventory(server, paths, timeout),
     }
@@ -25,15 +25,15 @@ pub fn installed_store<'a>(server: &Server, cfg: &'a Config) -> Option<&'a str> 
     }
 }
 
-pub fn deploy(server: &Server, paths: &Paths, cert: &SourceCert, changes: &[PlannedChange], opt: &DeployOptions) -> Result<DeployResult, String> {
+pub fn deploy(server: &Server, cfg: &Config, paths: &Paths, cert: &SourceCert, changes: &[PlannedChange], opt: &DeployOptions) -> Result<DeployResult, String> {
     match server.kind {
-        ServerKind::Iis => iis::deploy(&Target::from_server(server), cert, changes, opt),
+        ServerKind::Iis => iis::deploy(&Target::from_server(server, cfg), cert, changes, opt),
         ServerKind::Npm => npm::deploy(server, cert, changes, opt),
         ServerKind::Ssh => ssh::deploy(server, paths, cert, changes, opt),
     }
 }
 
-pub fn rollback(server: &Server, paths: &Paths, set: &ChangeSet, opt: &DeployOptions) -> Result<RollbackResult, String> {
+pub fn rollback(server: &Server, cfg: &Config, paths: &Paths, set: &ChangeSet, opt: &DeployOptions) -> Result<RollbackResult, String> {
     match server.kind {
         ServerKind::Iis => {
             let changes: Vec<(String, String, String)> = set
@@ -42,7 +42,7 @@ pub fn rollback(server: &Server, paths: &Paths, set: &ChangeSet, opt: &DeployOpt
                 .filter(|b| !b.old_thumbprint.is_empty())
                 .map(|b| (b.site.clone(), b.binding.clone(), b.old_thumbprint.clone()))
                 .collect();
-            iis::rollback(&Target::from_server(server), &changes, opt)
+            iis::rollback(&Target::from_server(server, cfg), &changes, opt)
         }
         ServerKind::Npm => npm::rollback(server, set, opt),
         ServerKind::Ssh => ssh::rollback(server, paths, set, opt),
