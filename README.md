@@ -175,7 +175,7 @@ A typical setup:
 
 | Page | What it's for |
 |---|---|
-| **Dashboard** | Counts of OK / warning / critical / expired certificates, the next ones to expire, and the time of the last scan, last sync and next run. |
+| **Dashboard** | A strip of servers across the top, problems first; click one to see only its sites. Below, what needs attention comes first, then the healthy sites. Click a site for its address, expiry date and certificate. |
 | **Certificates** | Every binding on every server: site, binding (`IP:port:host`), certificate, thumbprint and expiry. Click a thumbprint to copy it. Tables scroll sideways when the window is narrow. |
 | **Inbox** | Drop or choose the certificate files you received. Each file shows its status (*ready*, *needs key*, *chain*, *key only*, *error*). Also where you **Generate CSR** and view pending requests. |
 | **Servers** | Add, edit, test or remove servers. Per server: host, WinRM credentials, HTTPS/port, and **which sites a sync may change** (all, or a ticked list). **Bindings** expands the server's sites. Also lists extra TLS **endpoints** to monitor. |
@@ -750,8 +750,9 @@ src/
     main.rs       window setup
     app.rs        app state, navigation, top bar, toasts
     backend.rs    starts or attaches to the engine (standalone / service)
+    board.rs      Dashboard: server strip and site tiles
     client.rs     API client
-    pages.rs      Dashboard, Certificates, Inbox, Servers, Alerts, Activity
+    pages.rs      Certificates, Inbox, Servers, Alerts, Activity
     review.rs     "Sync now…" review dialog
     find.rs       "Find a site" dialog
     settings.rs   Settings page

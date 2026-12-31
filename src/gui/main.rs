@@ -2,6 +2,7 @@
 
 mod app;
 mod backend;
+mod board;
 mod client;
 mod find;
 mod pages;

@@ -196,6 +196,8 @@ pub struct CertSyncApp {
     pub cfg: Option<Config>,
     pub settings: Option<SettingsBuf>,
     pub settings_base: String,
+    /// Server chosen on the Dashboard; None = all.
+    pub dash_server: Option<String>,
     pub cert_query: String,
     pub cert_filter: u8,
     pub alert_filter: &'static str,
@@ -239,6 +241,7 @@ impl CertSyncApp {
             cfg: None,
             settings: None,
             settings_base: String::new(),
+            dash_server: None,
             cert_query: String::new(),
             cert_filter: 0,
             alert_filter: "open",

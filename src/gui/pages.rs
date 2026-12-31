@@ -217,12 +217,11 @@ impl CertSyncApp {
         }
     }
 
-    fn cert_table(&mut self, ui: &mut Ui, id: &str, rows: &[UiCert], full: bool) {
+    fn cert_table(&mut self, ui: &mut Ui, id: &str, rows: &[UiCert]) {
         let compact = ui.available_width() < 900.0;
-        let (cols, names): (Vec<f32>, Vec<&str>) = match (compact, full) {
-            (true, _) => (vec![190.0, 0.45, 0.25, 0.30], vec!["Status", "Names", "Server", "Sites"]),
-            (false, true) => (vec![128.0, 108.0, 0.34, 0.16, 0.26, 0.24, 118.0], vec!["Status", "Expires", "Names", "Server", "Sites", "Issuer", "Thumbprint"]),
-            (false, false) => (vec![128.0, 108.0, 0.42, 0.22, 0.36], vec!["Status", "Expires", "Names", "Server", "Sites"]),
+        let (cols, names): (Vec<f32>, Vec<&str>) = match compact {
+            true => (vec![190.0, 0.45, 0.25, 0.30], vec!["Status", "Names", "Server", "Sites"]),
+            false => (vec![128.0, 108.0, 0.34, 0.16, 0.26, 0.24, 118.0], vec!["Status", "Expires", "Names", "Server", "Sites", "Issuer", "Thumbprint"]),
         };
         let mut copied = None;
         theme::table(ui, id, &cols).header(30.0, |mut r| head(&mut r, &names)).body(|mut body| {
@@ -267,7 +266,7 @@ impl CertSyncApp {
                     r.col(|ui| {
                         ui.label(c.sites.join(", ")).on_hover_text(c.bindings.join("\n"));
                     });
-                    if full && !compact {
+                    if !compact {
                         r.col(|ui| {
                             let r = ui.label(RichText::new(short(&c.issuer, 40)).color(ink2())).on_hover_text(&c.issuer);
                             theme::copy_menu(&r, &c.issuer);
@@ -282,66 +281,6 @@ impl CertSyncApp {
             }
         });
         self.copied(copied);
-    }
-
-    pub fn page_dashboard(&mut self, ui: &mut Ui) {
-        let Some(s) = self.state.clone() else { return };
-        let watched = || s.certs.iter().filter(|c| !c.unmonitored);
-        let n_crit = watched().filter(|c| c.health == "critical" || c.health == "expired").count();
-        let n_warn = watched().filter(|c| c.health == "warning").count();
-        let up = s.servers.iter().filter(|x| x.status == "ok").count();
-        let bound = s.certs.iter().filter(|c| c.kind == "binding").map(|c| (&c.server, &c.thumbprint)).collect::<std::collections::HashSet<_>>().len();
-        let flag = |bad: bool, c: egui::Color32| bad.then_some(c);
-        theme::page_header(ui, "Dashboard", "Certificate health across every server CertSync manages.", |_| {});
-        let stats = [
-            ("Servers reachable", format!("{up} of {}", s.servers.len()), String::new(), flag(up < s.servers.len(), warn())),
-            ("Certificates in use", bound.to_string(), String::new(), None),
-            ("Critical or expired", n_crit.to_string(), format!("{} days or less", s.critical_days), flag(n_crit > 0, crit())),
-            ("Expiring soon", n_warn.to_string(), format!("Within {} days", s.warn_days), flag(n_warn > 0, warn())),
-            ("Open alerts", s.open_alerts.to_string(), String::new(), flag(s.open_alerts > 0, crit())),
-        ];
-        let per_row = if ui.available_width() > 900.0 { 5 } else { 3 };
-        for chunk in stats.chunks(per_row) {
-            ui.columns(per_row, |cols| {
-                for (ui, (label, value, detail, tone)) in cols.iter_mut().zip(chunk) {
-                    theme::stat(ui, label, value, detail, *tone);
-                }
-            });
-        }
-        theme::section(ui, "Expiring soonest");
-        let soon: Vec<UiCert> = watched().take(8).cloned().collect();
-        if soon.is_empty() {
-            empty(ui, "No certificates found yet. Add servers, then press Scan.");
-        } else {
-            theme::table_card(ui, |ui| self.cert_table(ui, "soon", &soon, false));
-        }
-        theme::section(ui, "Last runs");
-        ui.columns(2, |cols| {
-            for (ui, (title, run)) in cols.iter_mut().zip([("Sync", &s.last_sync), ("Scan", &s.last_scan)]) {
-                theme::card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(theme::title(title));
-                        ui.add_space(4.0);
-                        match run {
-                            Some(r) if r.ok && r.dry_run => theme::badge(ui, "dry run", "info"),
-                            Some(r) if r.ok => theme::badge(ui, "ok", "ok"),
-                            Some(_) => theme::badge(ui, "problems", "error"),
-                            None => theme::badge(ui, "not run yet", "pending"),
-                        }
-                    });
-                    if let Some(r) = run {
-                        ui.label(RichText::new(theme::sentence(&r.message)).color(ink2()));
-                        ui.label(meta(format!("{} · {}", theme::local_time(r.finished, true), theme::relative(r.finished, s.now))));
-                        for e in r.errors.iter().take(5) {
-                            copyable(ui, RichText::new(e).size(13.0).color(crit()), e);
-                        }
-                        if r.errors.len() > 5 {
-                            ui.label(meta(format!("and {} more in Activity", r.errors.len() - 5)));
-                        }
-                    }
-                });
-            }
-        });
     }
 
     pub fn page_certificates(&mut self, ui: &mut Ui) {
@@ -382,7 +321,7 @@ impl CertSyncApp {
         if rows.is_empty() {
             empty(ui, "No certificates match.");
         } else {
-            theme::table_card(ui, |ui| self.cert_table(ui, "certs", &rows, true));
+            theme::table_card(ui, |ui| self.cert_table(ui, "certs", &rows));
         }
     }
 

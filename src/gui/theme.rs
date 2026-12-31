@@ -137,6 +137,8 @@ pub mod icons {
     pub const MOON: char = '\u{E708}';
     pub const CLOSE: char = '\u{E711}';
     pub const GLOBE: char = '\u{E774}';
+    pub const LEFT: char = '\u{E76B}';
+    pub const RIGHT: char = '\u{E76C}';
 }
 
 fn load_font(name: &str) -> Option<Vec<u8>> {
@@ -373,15 +375,6 @@ pub fn table_card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 
 pub fn wide(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, add);
-}
-
-pub fn stat(ui: &mut Ui, label: &str, value: &str, detail: &str, tone: Option<Color32>) {
-    card(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(RichText::new(label).color(ink2()));
-        ui.label(strong(value).size(24.0).color(tone.unwrap_or(ink())));
-        ui.label(meta(if detail.is_empty() { " " } else { detail }));
-    });
 }
 
 pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str, actions: impl FnOnce(&mut Ui)) {
