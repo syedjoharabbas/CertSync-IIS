@@ -4,6 +4,8 @@
 
 CertSync IIS keeps track of every HTTPS binding on your IIS servers, warns you before certificates expire, and (when you ask it to) moves bindings onto renewed certificates safely: it backs up the IIS configuration first, checks that the site really serves the new certificate afterwards, and rolls back on its own if it doesn't.
 
+It can do the same for sites behind **Nginx Proxy Manager** and for certificate files on **Linux and Docker hosts**, all from one place.
+
 It is two small Windows executables with no runtime to install: a native desktop app and a command-line tool that also runs as a Windows service.
 
 [![CI](https://github.com/syedjoharabbas/CertSync-IIS/actions/workflows/ci.yml/badge.svg)](https://github.com/syedjoharabbas/CertSync-IIS/actions/workflows/ci.yml)
@@ -114,10 +116,12 @@ flowchart LR
     ENG -- "PowerShell<br/>(local)" --> L["This server<br/>IIS"]
     ENG -- "WinRM<br/>Invoke-Command" --> R1["web01<br/>IIS"]
     ENG -- "WinRM" --> R2["web02<br/>IIS"]
+    ENG -- "HTTP API" --> N["Nginx Proxy Manager"]
+    ENG -- "SSH" --> X["Linux / Docker hosts"]
     SRC["Certificate source<br/>Inbox / folder / ACME / master"] --> ENG
 ```
 
-- **The engine** (`certsync.exe`) does all the work: scheduling, scanning, syncing, alerting and history. It talks to IIS through small embedded PowerShell scripts that use `Microsoft.Web.Administration`, run locally or on remote servers with `Invoke-Command`.
+- **The engine** (`certsync.exe`) does all the work: scheduling, scanning, syncing, alerting and history. It talks to IIS through small embedded PowerShell scripts that use `Microsoft.Web.Administration`, run locally or on remote servers with `Invoke-Command`. Nginx Proxy Manager is reached through its own API, and Linux hosts with Windows' built-in `ssh.exe`.
 - **The desktop app** (`CertSyncIIS.exe`) is only a client. It talks to the engine over a local HTTP API on `127.0.0.1:7380`, protected by a token. In standalone mode the app starts the engine itself, hidden, and stops it when you close the window. In service mode it connects to the running service.
 
 A **scan** reads every server's bindings and certificate store. It never changes anything.
@@ -178,7 +182,7 @@ A typical setup:
 | **Dashboard** | A strip of servers across the top, problems first; click one to see only its sites. Below, what needs attention comes first, then the healthy sites. Click a site for its address, expiry date and certificate. |
 | **Certificates** | Every binding on every server: site, binding (`IP:port:host`), certificate, thumbprint and expiry. Click a thumbprint to copy it. Tables scroll sideways when the window is narrow. |
 | **Inbox** | Drop or choose the certificate files you received. Each file shows its status (*ready*, *needs key*, *chain*, *key only*, *error*). Also where you **Generate CSR** and view pending requests. |
-| **Servers** | Add, edit, test or remove servers. Per server: host, WinRM credentials, HTTPS/port, and **which sites a sync may change** (all, or a ticked list). **Bindings** expands the server's sites. Also lists extra TLS **endpoints** to monitor. |
+| **Servers** | Add, edit, test or remove servers: IIS, Nginx Proxy Manager, or Linux/Docker over SSH. Per server: the connection details, **which sites a sync may change**, and **which sites are monitored**. **Bindings** (or **Hosts** / **Locations**) expands the server's sites. Also lists extra TLS **endpoints** to monitor. |
 | **Alerts** | Open alerts by severity, each with the certificate, thumbprint and the bindings that use it. **Acknowledge**, **Acknowledge all**, **More → Clear acknowledged and resolved / Send test alert**. |
 | **Activity** | The history of every change: old → new certificate per binding, verification result, and the IIS backup name. **Roll back** and **Release** live here. |
 | **Settings** | Appearance, how CertSync runs (standalone or service), certificate source, schedule and behaviour, alert channels, and the local API. Changes apply when you click **Save settings**. |
