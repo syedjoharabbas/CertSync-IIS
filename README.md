@@ -28,6 +28,8 @@ It is two small Windows executables with no runtime to install: a native desktop
 - [Scheduling and automatic sync](#scheduling-and-automatic-sync)
 - [Alerts](#alerts)
 - [Managing remote servers (WinRM)](#managing-remote-servers-winrm)
+- [Nginx Proxy Manager](#nginx-proxy-manager)
+- [Linux and Docker hosts (SSH)](#linux-and-docker-hosts-ssh)
 - [Standalone or Windows service](#standalone-or-windows-service)
 - [Command line](#command-line)
 - [Configuration reference](#configuration-reference)
@@ -88,6 +90,7 @@ CertSync IIS does the boring parts:
 **Operations**
 - Runs standalone inside the app, or as a Windows service that keeps working when you sign out.
 - Manages the local machine and remote servers over WinRM / PowerShell remoting.
+- Also updates [Nginx Proxy Manager](#nginx-proxy-manager) hosts through its API, and certificate files on [Linux and Docker hosts](#linux-and-docker-hosts-ssh) over SSH.
 - Secrets sealed with machine-scope DPAPI; data folder restricted to SYSTEM and Administrators.
 - A scriptable CLI with monitoring-friendly exit codes.
 
@@ -133,6 +136,8 @@ A **sync** works in four steps:
 | **Machine running CertSync** | Windows 10/11 or Windows Server 2016 or later, x64. The desktop app needs Direct3D 12. Administrator rights, because reading and changing IIS requires them. |
 | **IIS servers** | IIS 8 or later with Windows PowerShell 5.1 (`Microsoft.Web.Administration` ships with IIS). |
 | **Remote servers** | WinRM enabled (`Enable-PSRemoting`), and an account that is an administrator on them. |
+| **Nginx Proxy Manager** (optional) | Version 2 with the admin page reachable from the CertSync machine, and a login without two-factor sign-in. |
+| **Linux / Docker hosts** (optional) | The Windows *OpenSSH Client* feature on the CertSync machine. On the host: an SSH key without a passphrase, `sh`, and `base64`. |
 
 Nothing else is required: no .NET runtime to install, no database, no web server.
 
@@ -178,10 +183,26 @@ A typical setup:
 | **Activity** | The history of every change: old → new certificate per binding, verification result, and the IIS backup name. **Roll back** and **Release** live here. |
 | **Settings** | Appearance, how CertSync runs (standalone or service), certificate source, schedule and behaviour, alert channels, and the local API. Changes apply when you click **Save settings**. |
 
-The top bar always has two buttons:
+The top bar always has three buttons:
 
+- **Find a site…** looks up a site address; see below. In a narrow window it shows only its globe icon.
 - **Scan** refreshes the inventory. It's always safe.
 - **Sync now…** opens the review dialog. CertSync works out the plan without changing anything and lists every binding it would move: server, site, binding, current certificate → new certificate, and where the new one comes from. Tick the ones you want and click **Apply N selected**.
+
+**Find a site**
+
+**Find a site…** in the top bar (or Ctrl+K when no other dialog is open) takes a site address such as `shop.example.com` or `https://shop.example.com:8443/path`. Press Enter or **Find**. A one-line summary comes first (for example *Hosted on WEB01: site Shop (\*:443:shop.example.com)*, *Not found on your servers*, or *Users get a different certificate from the one bound in IIS*), then:
+
+- **Certificate users get**: a live TLS check of each port, with the address it answered from, the names, issuer, expiry with the usual health badge, and the thumbprint (click to copy).
+- **Address**: the addresses the name resolves to, the reverse DNS name of each, and the HTTP `Server` header.
+- **In IIS**: the bindings on your servers that serve it, from their last scan: server, site, binding, the certificate bound there and its expiry. Each binding is labelled *Host name*, *Wildcard host name* or *Catch-all binding* (a binding with no host name, such as `*:443:` on Default Web Site, on the server the address points at). Bindings on the server the address points to come first. Status is **Serving** when users get that same certificate, **Different from live** when they get another one, **Elsewhere** when the binding is on a different server from the one the address points to, and **Not checked** when the live check didn't run or failed for that port (DNS failed, the time limit ran out, or there were more than four ports to check) or the binding uses the Centralized Certificate Store. Without a port, bindings on any port count, so `appointment.example.com` also finds `*:9017:appointment.example.com`; with a port, bindings on other ports are mentioned but not listed. Servers that have no scan to search are listed with the reason, and so are servers whose last scan failed, whose older bindings are still searched.
+- **Next steps**, only those that apply:
+  - **Show in Certificates** opens Certificates with the search set to the site name (or to the bound certificate's thumbprint when the name alone finds nothing).
+  - **Add server…** when the address points at a machine that isn't in your server list. The server form opens filled in from the reverse DNS name (reverse name `WEB01.example.com` gives host `web01.example.com` and display name `WEB01`); after you save it, CertSync starts a scan, and you click **Find** again when it finishes.
+  - **Scan now** when the address points at one of your servers but its last scan has no binding for the site.
+  - **Monitor this address** adds `host:port` as a TLS endpoint (the same as **Add endpoint** on the Servers page); the button's explanation shows the exact `host:port`. Without a typed port, a site bound on only one port other than 443 is monitored on that port. It reads **Already monitored** when the endpoint exists.
+
+If the address has no reverse DNS name, or its `Server` header shows something other than IIS (`Microsoft-IIS` or `Microsoft-HTTPAPI`), CertSync says it couldn't identify the server rather than guessing. The header check only filters out obvious non-IIS front ends: a reverse proxy that passes the backend's header through can't be detected, so use **Test** in the server form before saving. The live check stops after about 35 seconds; ports it didn't reach show as not checked. Wildcards such as `*.example.com` and other invalid addresses are rejected in the dialog. The lookup only reads; nothing changes until you pick a next step. While Settings has unsaved changes, **Add server…** and **Monitor this address** stay disabled until you save or revert them.
 
 **Keyboard and accessibility**
 
@@ -190,7 +211,7 @@ The top bar always has two buttons:
 - Right-click any field for Copy/Paste; any label can be selected and copied.
 - The theme can be Auto (follows Windows), Light or Dark.
 - UI preferences are stored per user in `%APPDATA%\CertSync IIS\ui.json`.
-- Launch options `--page <dashboard|certificates|inbox|servers|alerts|activity|settings>` and `--theme <light|dark>` open the app on a given page or theme without saving it.
+- Launch options `--page <dashboard|certificates|inbox|servers|alerts|activity|settings>` and `--theme <light|dark>` open the app on a given page or theme without saving it. `--find <site>` opens **Find a site** with that address and looks it up once the app is connected.
 
 ## Certificate sources
 
@@ -268,7 +289,7 @@ For every HTTPS binding on a server, CertSync picks the best candidate certifica
 - **Skipped:** Centralized Certificate Store (CCS) bindings, sites that aren't allowed for that server, and certificates *held* after a rollback.
 
 ### Choosing what changes
-- **Per server, ahead of time:** **Servers → Edit**, then *All sites* or *Only the sites I select*. Sites you leave out are still monitored and alerted on; they're just never changed.
+- **Per server, ahead of time:** **Servers → Edit**, then *All sites* or *Only the sites I select*. Choosing the second connects to the server and lists every site with an HTTPS binding as a checkbox (use **Load sites** / **Refresh list** to fetch it again, or type a site name if the server can't be reached yet). Sites you leave out are still monitored and alerted on; they're just never changed.
 - **Per sync:** the **Sync now…** review dialog lists every planned change with a checkbox. Only ticked bindings are applied.
 - **Dry run:** **Settings → Dry run** makes every sync record what it *would* do, as *planned*, without touching IIS.
 
@@ -358,6 +379,40 @@ Then enter the account as `DOMAIN\user` with its password in the server's settin
 
 **HTTPS listener:** tick *HTTPS* only if the server has a WinRM HTTPS listener on 5986 (`winrm enumerate winrm/config/listener`). Many servers only have HTTP on 5985, which is still encrypted for Kerberos/NTLM sessions.
 
+## Nginx Proxy Manager
+
+**Servers → Add server → Nginx Proxy Manager.** Enter the admin URL (for example `http://10.0.0.5:81`), a login email and its password. Every proxy, redirection and 404 host that has a certificate then shows up like an IIS binding, with the same matching rules, review dialog, dry run, alerts and rollback. Containers published through the proxy are covered this way without touching them.
+
+A sync uploads the renewed certificate once, or reuses it if it's already there, and assigns it to each host it covers. A certificate must cover **all** of a host's names.
+
+- **Let's Encrypt hosts are left alone.** Nginx Proxy Manager renews those itself.
+- **All or nothing.** If one host can't be updated, the others go back to the certificate they had.
+- **Checked live.** Each host is checked on port 443 of the admin URL's address, and rolled back if it serves something else. Hosts that couldn't be seen there before the change are reported as not checked.
+- **Old certificates stay** in Nginx Proxy Manager so that rollback works. Delete them there when you no longer need them.
+
+Give CertSync its own Nginx Proxy Manager user. Over a plain `http://` admin URL, the password and the certificate's private key cross the network unencrypted, so use `https://` or a trusted network.
+
+## Linux and Docker hosts (SSH)
+
+For plain nginx, Apache, HAProxy, or a container that serves HTTPS itself from mounted files. **Servers → Add server → Linux / Docker (SSH)**, then enter the host, user and private key, and one *certificate location* per app:
+
+| Field | Example | Notes |
+|---|---|---|
+| **Name** | `Shop` | Shown as the site. |
+| **Certificate file** | `/opt/shop/certs/fullchain.pem` | Must already exist: the names on the certificate in it are the names a new one must cover. |
+| **Key file** | `/opt/shop/certs/privkey.pem` | Blank = the key goes into the certificate file (HAProxy style). |
+| **Chain file** | | Blank = the certificate file gets the full chain. |
+| **Reload command** | `docker restart shop` | Or `nginx -t && nginx -s reload`, `systemctl reload haproxy`, … |
+| **Check address** | `shop.example.com:443` | Optional. Without it, nothing is checked live after the reload. |
+
+Paths are on the **host**, not inside the container. For a bind mount, use the left-hand side of `-v /opt/shop/certs:/certs`.
+
+On a deployment, CertSync copies the current files to `<file>.certsync-<time>`, rewrites them in place (so owner, permissions and Docker single-file mounts are kept), and runs the reload command. If the command fails, or the check address doesn't serve the new certificate, the old files are put back and the app is reloaded again. The number of copies kept follows **Settings → IIS config backups to keep**, with a minimum of one.
+
+- The user needs to read and write those files and run the reload command. Otherwise turn on **sudo**, which needs passwordless sudo.
+- The host key is remembered on first connection, in `ssh\known_hosts` in the data folder. A changed key is refused.
+- The post-deployment script in Settings runs on IIS servers only.
+
 ## Standalone or Windows service
 
 | | Standalone (default) | Windows service |
@@ -390,6 +445,7 @@ run                Run the scheduler and local API in the foreground
 sync [--dry-run]   Deploy newer certificates from the configured source, then scan
 scan               Check every server and endpoint; exit code 0 ok, 1 warning, 2 critical
 check <host>       Test the connection to one server and list its HTTPS bindings
+lookup <site>      Show which certificate a site serves and which server and IIS binding serve it
 inbox              Show what the drop folder / uploads contain and whether each certificate has its key
 history            List recent binding changes
 rollback <id>      Put the bindings of change <id> back on their previous certificate
@@ -409,6 +465,9 @@ certsync scan; if ($LASTEXITCODE -ge 2) { Write-Warning "critical certificates" 
 
 # See what a sync would change, without changing anything
 certsync sync --dry-run
+
+# Find which server, binding and certificate serve a site
+certsync lookup https://shop.example.com:8443/
 
 # Use a separate config and data folder (handy for testing)
 certsync --config D:\certsync-test\config.toml scan
@@ -500,7 +559,7 @@ enabled = true
 username = ""                           # blank = the account CertSync runs as
 password = ""
 use_ssl = false                         # WinRM over HTTPS (5986)
-port = 0                                # 0 = WinRM default
+port = 0                                # 0 = WinRM default (SSH: 22)
 sync_all_sites = true                   # false = only the sites below
 sync_sites = []
 
@@ -514,6 +573,29 @@ sync_sites = ["Shop", "Portal"]
 host = "lb.example.com"
 port = 443
 sni = "www.example.com"                 # optional SNI name
+
+[[servers]]
+kind = "npm"                            # iis (default) | npm | ssh
+name = "Docker proxy"
+host = "http://10.0.0.5:81"             # admin URL
+username = "certsync@example.com"
+password = "..."                        # sealed on first start
+
+[[servers]]
+kind = "ssh"
+name = "linux01"
+host = "linux01.example.com"
+username = "deploy"
+private_key = """..."""                 # key text, sealed on first start
+sudo = false
+
+[[servers.deployments]]
+name = "Shop"
+cert_path = "/opt/shop/certs/fullchain.pem"
+key_path = "/opt/shop/certs/privkey.pem"
+chain_path = ""
+reload = "docker restart shop"
+check = "shop.example.com:443"
 ```
 
 ## Data folder
@@ -541,6 +623,7 @@ The folder's ACL is reset to **SYSTEM**, **Administrators**, the service account
 - **Secrets at rest.** Passwords, the webhook URL, the API token, CSR keys and upload passwords are sealed with machine-scope DPAPI. They can only be decrypted on the same machine.
 - **Local API.** The engine listens on `127.0.0.1:7380` by default. Every request needs the bearer token from the config, and every write also needs an `X-CertSync: 1` header. Paths outside `/api/` return 404. Uploads are limited to 40 MB, and file names are sanitised against path traversal. Don't expose the listen address to the network unless you understand the implications.
 - **Private keys in transit.** Certificates moved to servers travel inside PFX blobs protected by a random one-time password, over the WinRM session. Master exports never touch the disk on the CertSync machine.
+- **SSH keys.** Sealed in the config like passwords. While a connection is open, the key is also in a temporary file readable only by SYSTEM, Administrators and the account CertSync runs as.
 - **Least change.** Defaults are monitor-only. Nothing changes until you choose a source, and automatic changes need an explicit opt-in.
 - **PFX compatibility.** PFX files CertSync builds use 3DES/SHA1 so older Windows Server versions can import them. They're only used in transit.
 
@@ -586,6 +669,9 @@ Open the change in **Activity**: its detail shows which binding failed the check
 
 **SmartScreen says "Windows protected your PC".**
 The release executables aren't code-signed, so SmartScreen doesn't recognise them yet. Click **More info → Run anyway**, after checking the zip against its `.sha256` file. See [Install](#install).
+
+**Find a site says the server couldn't be identified.**
+The address has no reverse DNS name, or it points at something in front of IIS (a load balancer or proxy) that says so in its `Server` header. Add the IIS server by its own name in **Servers**, scan, and look the site up again. A proxy that passes IIS's header through looks like IIS, so check a suggested server with **Test** before saving it.
 
 **Where are the logs?**
 `%ProgramData%\CertSync IIS\logs\certsync.log`, plus the Windows Event Log (Application, source `CertSync IIS`) if enabled.
@@ -641,8 +727,12 @@ src/
   config.rs       config model, defaults, validation, data folder paths and ACL
   secret.rs       machine-scope DPAPI seal / reveal
   ps.rs           runs the embedded PowerShell scripts locally or with Invoke-Command
-  ps/*.ps1        inventory, deploy, rollback, export, probe, notify (+ shared prelude)
+  ps/*.ps1        inventory, deploy, rollback, export, probe, lookup, notify (+ shared prelude)
   iis.rs          inventory and deploy calls, binding-matching planner
+  npm.rs          Nginx Proxy Manager API client
+  ssh.rs          Linux/Docker certificate files over ssh.exe
+  targets.rs      picks IIS, Nginx Proxy Manager or SSH for each server
+  lookup.rs       "Find a site": live TLS check, DNS and reverse lookup, binding search
   keys.rs         PEM/DER/PKCS#1/PKCS#8/SEC1/PKCS#7/zip parsing, key and CSR generation
   pfx.rs          PFX read/write and X.509 details
   requests.rs     CSRs created in CertSync
@@ -661,6 +751,7 @@ src/
     client.rs     API client
     pages.rs      Dashboard, Certificates, Inbox, Servers, Alerts, Activity
     review.rs     "Sync now…" review dialog
+    find.rs       "Find a site" dialog
     settings.rs   Settings page
     theme.rs      palette, typography, widgets
 build.rs          embeds the administrator manifest into CertSyncIIS.exe
