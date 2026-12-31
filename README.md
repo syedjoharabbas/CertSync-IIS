@@ -146,7 +146,7 @@ Nothing else is required: no .NET runtime to install, no database, no web server
 1. Download the latest `CertSync-IIS-vX.Y.Z-windows-x64.zip` from [Releases](https://github.com/syedjoharabbas/CertSync-IIS/releases).
 2. Optionally, verify it against the `.sha256` file next to it:
    ```powershell
-   (Get-FileHash .\CertSync-IIS-v0.1.0-windows-x64.zip -Algorithm SHA256).Hash
+   (Get-FileHash .\CertSync-IIS-v0.2.0-windows-x64.zip -Algorithm SHA256).Hash
    ```
 3. Extract it to a folder such as `C:\Program Files\CertSync IIS\`. Keep `CertSyncIIS.exe` and `certsync.exe` **in the same folder**; the app looks for the engine next to itself.
 4. Start **CertSyncIIS.exe** and accept the administrator (UAC) prompt.
