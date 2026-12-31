@@ -47,3 +47,29 @@ jobs:
         run: |
           gh release create $env:GITHUB_REF_NAME "$env:ASSET.zip" "$env:ASSET.zip.sha256" `
             --title "CertSync Manager $env:GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  linux:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build
+        run: cargo build --release --locked --bin certsyncmgr --features static-openssl --target x86_64-unknown-linux-musl
+
+      - name: Package and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name="CertSync-Manager-$GITHUB_REF_NAME-linux-x64"
+          mkdir "$name"
+          cp -r target/x86_64-unknown-linux-musl/release/certsyncmgr packaging/certsync-manager.service README.md LICENSE docs "$name"
+          "./$name/certsyncmgr" version
+          tar -czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          gh release upload "$GITHUB_REF_NAME" "$name.tar.gz" "$name.tar.gz.sha256"

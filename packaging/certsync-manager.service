@@ -1,0 +1,23 @@
+[Unit]
+Description=CertSync Manager
+Documentation=https://github.com/syedjoharabbas/CertSync-Manager
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/certsyncmgr run
+User=certsync
+StateDirectory=certsync-manager
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -10,7 +10,7 @@ Keeps TLS certificates up to date on IIS, Nginx Proxy Manager, and Linux or Dock
 
 CertSync Manager lists every HTTPS site on your servers with the certificate it uses and when that certificate expires. When you receive a renewed certificate, it works out which sites the certificate covers, shows you the planned changes, and applies the ones you approve. Each change is backed up first and checked afterwards.
 
-It runs as a Windows desktop app, a Windows service, or a Docker container with a web interface.
+It runs as a Windows desktop app, a Windows service, or on Linux and Docker with a web interface.
 
 ## Features
 
@@ -52,6 +52,21 @@ Open `https://<host>:7443` and enter the setup code from the log to create the f
 All data is stored in the `/data` volume, including `master.key`, which encrypts saved passwords. Back up the whole volume.
 
 IIS cannot be managed from Linux directly. See [Managing IIS from Docker](#managing-iis-from-docker).
+
+### Linux
+
+The Linux download is a single executable for x64 systems with no dependencies, apart from the OpenSSH client for managing hosts over SSH. To run it as a service:
+
+```bash
+tar -xzf CertSync-Manager-*-linux-x64.tar.gz && cd CertSync-Manager-*-linux-x64
+sudo install -m 755 certsyncmgr /usr/local/bin/
+sudo install -m 644 certsync-manager.service /etc/systemd/system/
+sudo useradd --system --home-dir /var/lib/certsync-manager --shell /usr/sbin/nologin certsync
+sudo systemctl enable --now certsync-manager
+sudo journalctl -u certsync-manager
+```
+
+Open `https://<host>:7443` and enter the setup code from the log. Run other commands as the same user, for example `sudo -u certsync certsyncmgr scan`.
 
 ## Getting started
 

@@ -1,6 +1,6 @@
 [package]
 name = "certsync-manager"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 description = "Lightweight certificate sync and expiry monitor for IIS, Nginx Proxy Manager and Linux/Docker hosts"
 license = "Apache-2.0"
@@ -21,6 +21,10 @@ path = "src/main.rs"
 name = "CertSyncManager"
 path = "src/gui/main.rs"
 test = false
+
+[features]
+# Builds OpenSSL into the program, for the portable Linux download.
+static-openssl = ["native-tls/vendored"]
 
 [dependencies]
 base64 = "0.23.1"
