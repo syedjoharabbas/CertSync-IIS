@@ -1,6 +1,7 @@
 use certsync::config::{self, Config, Paths};
 use certsync::engine::{self, App, Job, RunSummary};
 use certsync::iis::Health;
+use certsync::lookup::{self, LookupResult};
 use certsync::{alerts, ps, service, sources, util, web};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -16,6 +17,7 @@ COMMANDS:
     sync [--dry-run]   Deploy newer certificates from the configured source, then scan
     scan               Check every server and endpoint; exit code 0 ok, 1 warning, 2 critical
     check <host>       Test the connection to one server and list its HTTPS bindings
+    lookup <site>      Show which certificate a site serves and which server and IIS binding serve it
     inbox              Show what the drop folder / uploads contain and whether each certificate has its key
     history            List recent binding changes
     rollback <id>      Put the bindings of change <id> back on their previous certificate
@@ -70,7 +72,7 @@ fn real_main() -> Result<i32, String> {
             std::process::Command::new(&gui).spawn().map_err(|e| format!("cannot start {}: {e}", gui.display()))?;
             return Ok(0);
         }
-        "run" | "sync" | "scan" | "check" | "test-alert" | "config" | "inbox" | "history" | "rollback" | "release" => {}
+        "run" | "sync" | "scan" | "check" | "lookup" | "test-alert" | "config" | "inbox" | "history" | "rollback" | "release" => {}
         other => return Err(format!("unknown command '{other}'. Run 'certsync help'.")),
     }
 
@@ -134,6 +136,11 @@ fn real_main() -> Result<i32, String> {
                     c.map(|c| format!("expires {}", util::date(c.not_after))).unwrap_or_default()
                 );
             }
+            Ok(0)
+        }
+        "lookup" => {
+            let site = rest.first().ok_or("usage: certsync lookup <site>")?;
+            print_lookup(&lookup::lookup(&app, site)?);
             Ok(0)
         }
         "inbox" => {
@@ -231,6 +238,65 @@ fn print_runs(runs: &[RunSummary]) {
         for e in &r.errors {
             println!("  ! {e}");
         }
+    }
+}
+
+fn print_lookup(r: &LookupResult) {
+    let host = if r.host.contains(':') { format!("[{}]", r.host) } else { r.host.clone() };
+    println!("{host}:{}", r.port);
+    if !r.check_error.is_empty() {
+        println!("  live check {}", r.check_error);
+    }
+    if !r.dns_error.is_empty() {
+        println!("  DNS        {}", r.dns_error);
+    }
+    for a in &r.addresses {
+        let name = r.reverse.iter().find(|x| &x.ip == a).map(|x| x.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("no reverse name");
+        println!("  address    {a} ({name})");
+    }
+    if !r.server_header.is_empty() {
+        println!("  server     {}", r.server_header);
+    }
+    for p in &r.probes {
+        match &p.cert {
+            Some(c) if p.ok => println!("  live :{:<5} {}, expires {}, {} (from {})", p.port, c.subject, util::date(c.not_after), c.thumbprint, p.ip),
+            _ => println!("  live :{:<5} {} (from {})", p.port, p.error, p.ip),
+        }
+    }
+    if r.matches.is_empty() {
+        let on_port = if r.port_given { format!(" on port {}", r.port) } else { String::new() };
+        println!("  in IIS     no binding for {}{on_port} in the last scan", r.host);
+        if !r.other_ports.is_empty() {
+            let ports: Vec<String> = r.other_ports.iter().map(u16::to_string).collect();
+            println!("             it has bindings on port {}", ports.join(", "));
+        }
+    }
+    for m in &r.matches {
+        let cert = if m.thumbprint.is_empty() && m.ccs {
+            "Centralized Certificate Store".to_string()
+        } else if m.not_after > 0 {
+            format!("{}, expires {}", m.subject, util::date(m.not_after))
+        } else {
+            format!("{} (not in the store)", m.thumbprint)
+        };
+        println!("  in IIS     {} / {} / {}  {cert}  [{}, served: {}]", m.server, m.site, m.binding, m.kind, m.served);
+    }
+    if !r.known_server.is_empty() {
+        println!("  points at  {}", r.known_server);
+    }
+    if !r.suggest_host.is_empty() {
+        println!("  suggest    {} ({}) isn't in your server list; add it as a server", r.suggest_host, r.suggest_ip);
+    } else if r.matches.is_empty() && r.known_server.is_empty() && !r.addresses.is_empty() && r.check_error.is_empty() {
+        println!("  suggest    couldn't identify the IIS server (a load balancer, or not IIS?)");
+    }
+    if r.monitored {
+        println!("  monitored  yes, as an endpoint on port {}", r.monitor_port);
+    }
+    for n in &r.not_searched {
+        println!("  not searched: {} ({})", n.server, n.reason);
+    }
+    for n in &r.stale {
+        println!("  older data: {} ({})", n.server, n.reason);
     }
 }
 

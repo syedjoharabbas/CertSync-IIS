@@ -181,6 +181,13 @@ fn handle(app: &App, mut req: Request) {
                 Err(e) => send_json(req, 200, json!({ "ok": false, "error": e })),
             }
         }
+        (Method::Post, "/api/lookup") => {
+            let query = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["query"].as_str().map(String::from)).unwrap_or_default();
+            match crate::lookup::lookup(app, &query) {
+                Ok(r) => send_json(req, 200, json!(r)),
+                Err(e) => fail(req, 400, e),
+            }
+        }
         (Method::Get, "/api/inbox") => send_json(req, 200, inbox_json(app)),
         (Method::Post, "/api/inbox/upload") => match upload(app, &body) {
             Ok(n) => {

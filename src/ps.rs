@@ -15,6 +15,7 @@ pub const INVENTORY: &str = include_str!("ps/inventory.ps1");
 pub const DEPLOY: &str = include_str!("ps/deploy.ps1");
 pub const EXPORT: &str = include_str!("ps/export.ps1");
 pub const PROBE: &str = include_str!("ps/probe.ps1");
+pub const LOOKUP: &str = include_str!("ps/lookup.ps1");
 pub const NOTIFY: &str = include_str!("ps/notify.ps1");
 pub const ROLLBACK: &str = include_str!("ps/rollback.ps1");
 
