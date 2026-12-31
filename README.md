@@ -290,6 +290,7 @@ For every HTTPS binding on a server, CertSync picks the best candidate certifica
 
 ### Choosing what changes
 - **Per server, ahead of time:** **Servers → Edit**, then *All sites* or *Only the sites I select*. Choosing the second connects to the server and lists every site with an HTTPS binding as a checkbox (use **Load sites** / **Refresh list** to fetch it again, or type a site name if the server can't be reached yet). Sites you leave out are still monitored and alerted on; they're just never changed.
+- **What is monitored** is separate: untick a site under *Sites to monitor* in the same window and it raises no expiry or missing-certificate alerts and doesn't count on the Dashboard. It stays listed as *Not monitored*. Use it for test or retired sites, since they can then expire without any warning. If a certificate is shared with a monitored site, you still get the alert, naming only the monitored sites.
 - **Per sync:** the **Sync now…** review dialog lists every planned change with a checkbox. Only ticked bindings are applied.
 - **Dry run:** **Settings → Dry run** makes every sync record what it *would* do, as *planned*, without touching IIS.
 
@@ -562,6 +563,7 @@ use_ssl = false                         # WinRM over HTTPS (5986)
 port = 0                                # 0 = WinRM default (SSH: 22)
 sync_all_sites = true                   # false = only the sites below
 sync_sites = []
+unmonitored_sites = []                  # sites that raise no alerts
 
 [[servers]]
 name = "Web farm 1"

@@ -103,7 +103,7 @@ fn real_main() -> Result<i32, String> {
             let cfg = app.config();
             let rows = app.cert_rows(&cfg);
             print_certs(&rows);
-            let worst = rows.iter().map(|r| r.health).max().unwrap_or(Health::Ok);
+            let worst = rows.iter().filter(|r| !r.unmonitored).map(|r| r.health).max().unwrap_or(Health::Ok);
             let reachable = runs.iter().all(|r| r.errors.is_empty());
             Ok(match worst {
                 Health::Critical | Health::Expired => 2,
@@ -307,6 +307,7 @@ fn print_certs(rows: &[engine::CertRow]) {
     println!("\n{:<9} {:>6}  {:<11} {:<22} NAMES", "STATUS", "DAYS", "EXPIRES", "SERVER");
     for r in rows {
         let status = match r.health {
+            _ if r.unmonitored => "skipped",
             Health::Ok => "ok",
             Health::Warning => "WARNING",
             Health::Critical => "CRITICAL",

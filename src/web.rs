@@ -304,7 +304,12 @@ fn save_config(app: &App, body: &str) -> Result<Value, String> {
     crate::web::check_listen(&merged)?;
     merged.save(&app.paths)?;
     let restart = merged.web.listen != guard.web.listen || merged.web.token != guard.web.token;
+    let monitored = |c: &Config| c.servers.iter().map(|s| (s.label().to_string(), s.unmonitored_sites.clone())).filter(|(_, u)| !u.is_empty()).collect::<Vec<_>>();
+    let rescan = monitored(&merged) != monitored(&guard);
     *guard = merged;
+    if rescan {
+        app.trigger(Job::Scan);
+    }
     util::log_info("settings saved from web UI");
     Ok(json!({ "ok": true, "restart_required": restart, "config": guard.masked() }))
 }
@@ -326,6 +331,7 @@ fn state_json(app: &App) -> Value {
                 "enabled": s.enabled,
                 "sync_all_sites": s.sync_all_sites,
                 "sync_sites": s.sync_sites,
+                "unmonitored_sites": s.unmonitored_sites,
                 "local": s.kind == crate::config::ServerKind::Iis && crate::ps::is_local_host(&s.host),
                 "status": match st { None => "pending", Some(x) if x.ok => "ok", Some(_) => "error" },
                 "error": st.map(|x| x.error.clone()).unwrap_or_default(),

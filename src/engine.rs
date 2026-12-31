@@ -119,6 +119,7 @@ pub struct CertRow {
     pub not_after: i64,
     pub days_left: i64,
     pub health: Health,
+    pub unmonitored: bool,
 }
 
 pub struct App {
@@ -399,7 +400,7 @@ impl App {
                     fresh.push(x);
                 }
             };
-            for st in &server_states {
+            for (srv, st) in servers.iter().zip(&server_states) {
                 if !st.ok {
                     raise(NewAlert {
                         key: format!("unreachable:{}", st.name),
@@ -415,9 +416,10 @@ impl App {
                 if !inv.iis {
                     continue;
                 }
+                let bound: HashSet<String> = inv.bindings.iter().map(|b| b.thumbprint.to_ascii_uppercase()).collect();
                 let mut by_thumb: BTreeMap<String, Vec<&iis::Binding>> = BTreeMap::new();
                 for b in &inv.bindings {
-                    if b.ccs {
+                    if b.ccs || !srv.monitors_site(&b.site) {
                         continue;
                     }
                     if b.thumbprint.is_empty() {
@@ -453,7 +455,7 @@ impl App {
                     }
                 }
                 if g.alert_unbound_certs {
-                    for c in inv.certs.iter().filter(|c| c.has_private_key && !by_thumb.contains_key(&c.thumbprint.to_ascii_uppercase())) {
+                    for c in inv.certs.iter().filter(|c| c.has_private_key && !bound.contains(&c.thumbprint.to_ascii_uppercase())) {
                         let h = iis::health(c.not_after, now, g.warn_days, g.critical_days);
                         if h != Health::Ok && h != Health::Expired
                             && let Some(mut a) = expiry_alert(&st.name, "unbound", c, h, now, "no IIS binding") {
@@ -840,15 +842,17 @@ pub fn cert_rows(state: &State, cfg: &Config) -> Vec<CertRow> {
     let mut rows = Vec::new();
     for s in &state.servers {
         let Some(inv) = &s.inventory else { continue };
-        let mut by_thumb: BTreeMap<String, (Vec<String>, Vec<String>)> = BTreeMap::new();
+        let srv = cfg.servers.iter().find(|x| x.label().eq_ignore_ascii_case(&s.name));
+        let mut by_thumb: BTreeMap<(String, bool), (Vec<String>, Vec<String>)> = BTreeMap::new();
         for b in inv.bindings.iter().filter(|b| !b.thumbprint.is_empty()) {
-            let e = by_thumb.entry(b.thumbprint.to_ascii_uppercase()).or_default();
+            let unmonitored = srv.is_some_and(|x| !x.monitors_site(&b.site));
+            let e = by_thumb.entry((b.thumbprint.to_ascii_uppercase(), unmonitored)).or_default();
             if !e.0.contains(&b.site) {
                 e.0.push(b.site.clone());
             }
             e.1.push(b.binding.clone());
         }
-        for (thumb, (sites, bindings)) in by_thumb {
+        for ((thumb, unmonitored), (sites, bindings)) in by_thumb {
             let c = inv.cert(&thumb);
             let not_after = c.map(|c| c.not_after).unwrap_or(0);
             rows.push(CertRow {
@@ -863,6 +867,7 @@ pub fn cert_rows(state: &State, cfg: &Config) -> Vec<CertRow> {
                 not_after,
                 days_left: util::days_left(not_after, now),
                 health: if c.is_none() { Health::Expired } else { iis::health(not_after, now, g.warn_days, g.critical_days) },
+                unmonitored,
             });
         }
     }
@@ -880,6 +885,7 @@ pub fn cert_rows(state: &State, cfg: &Config) -> Vec<CertRow> {
             not_after: c.not_after,
             days_left: util::days_left(c.not_after, now),
             health: iis::health(c.not_after, now, g.warn_days, g.critical_days),
+            unmonitored: false,
         });
     }
     rows.sort_by_key(|r| r.not_after);
@@ -892,6 +898,7 @@ fn html_report(rows: &[CertRow], generated: i64) -> String {
         .iter()
         .map(|r| {
             let color = match r.health {
+                _ if r.unmonitored => "#59636e",
                 Health::Ok => "#1a7f37",
                 Health::Warning => "#9a6700",
                 Health::Critical | Health::Expired => "#cf222e",
@@ -899,7 +906,7 @@ fn html_report(rows: &[CertRow], generated: i64) -> String {
             format!(
                 "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td style=\"color:{color};font-weight:600\">{} ({}d)</td><td><code>{}</code></td></tr>",
                 esc(&r.server),
-                esc(&r.sites.join(", ")),
+                esc(&if r.unmonitored { format!("{} (not monitored)", r.sites.join(", ")) } else { r.sites.join(", ") }),
                 esc(&r.dns_names.join(", ")),
                 esc(&r.issuer),
                 util::date(r.not_after),
@@ -921,6 +928,37 @@ pub fn test_server(server: &Server, cfg: &Config, paths: &Paths) -> Result<Inven
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unmonitored_sites_raise_no_alerts() {
+        let dir = std::env::temp_dir().join(format!("certsync-monitor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.alerts.event_log.enabled = false;
+        cfg.general.alert_unbound_certs = true;
+        cfg.general.critical_days = 40_000;
+        cfg.general.warn_days = 40_000;
+        cfg.servers = vec![crate::npm::tests::mock_server()];
+        let app = App::new(Paths { config: dir.join("config.toml"), dir: dir.clone() }, cfg);
+        let open = |skip: &[&str]| {
+            app.cfg.write().unwrap().servers[0].unmonitored_sites = skip.iter().map(|s| s.to_string()).collect();
+            let run = app.scan(&app.config());
+            assert!(run.errors.is_empty(), "{:?}", run.errors);
+            app.read_alerts(|s| s.alerts.iter().filter(|a| !a.resolved).map(|a| a.message.clone()).collect::<Vec<_>>())
+        };
+        let all = open(&[]);
+        assert_eq!(all.len(), 2, "{all:?}");
+        let shared = open(&["blog.example.test", "API.example.test"]);
+        assert_eq!(shared.len(), 1, "{shared:?}");
+        assert!(shared[0].contains("shop.example.test"), "{shared:?}");
+        let rows = app.cert_rows(&app.config());
+        assert_eq!(rows.iter().filter(|r| !r.unmonitored).map(|r| r.sites.clone()).collect::<Vec<_>>(), [["shop.example.test"]]);
+        assert_eq!(rows.iter().filter(|r| r.unmonitored).count(), 2);
+        assert!(open(&["blog.example.test", "api.example.test", "shop.example.test"]).is_empty());
+        assert_eq!(open(&[]).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn selection_matches_exact_binding_case_insensitively() {

@@ -23,10 +23,15 @@ fn two_lines(ui: &mut Ui, top: RichText, bottom: RichText) {
 
 fn health_text(c: &UiCert) -> &str {
     match c.health.as_str() {
+        _ if c.unmonitored => "not monitored",
         "ok" => "healthy",
         "expired" if c.subject == "(missing from store)" => "missing",
         h => h,
     }
+}
+
+fn health_tone(c: &UiCert) -> &str {
+    if c.unmonitored { "disabled" } else { &c.health }
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -93,13 +98,32 @@ fn noun(kind: ServerKind) -> (&'static str, &'static str) {
     }
 }
 
+fn set_listed(list: &mut Vec<String>, name: &str, listed: bool) {
+    list.retain(|x| !x.eq_ignore_ascii_case(name));
+    if listed {
+        list.push(name.to_string());
+    }
+}
+
+fn site_checks(ui: &mut Ui, names: &[String], mut on: impl FnMut(&str) -> bool, mut set: impl FnMut(&str, bool)) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for name in names {
+            let mut v = on(name);
+            if ui.checkbox(&mut v, name).changed() {
+                set(name, v);
+            }
+        }
+    });
+}
+
 fn sync_cell(ui: &mut Ui, srv: &UiServer, b: &Binding) {
     if !b.managed_by.is_empty() {
         ui.label(RichText::new("No").color(muted())).on_hover_text(format!("{}; CertSync leaves it alone", theme::sentence(&b.managed_by)));
     } else if srv.sync_all_sites || srv.sync_sites.iter().any(|x| x.eq_ignore_ascii_case(&b.site)) {
         ui.label(RichText::new("Yes").color(ok()));
     } else {
-        ui.label(RichText::new("No").color(muted())).on_hover_text("Not selected for sync on this server; still monitored");
+        ui.label(RichText::new("No").color(muted())).on_hover_text("Not selected for sync on this server");
     }
 }
 
@@ -113,7 +137,15 @@ fn binding_table(ui: &mut Ui, i: usize, srv: &UiServer, kind: ServerKind, copied
         for b in &srv.bindings {
             body.row(ROW, |mut r| {
                 r.col(|ui| {
-                    ui.label(&b.site);
+                    if srv.unmonitored_sites.iter().any(|x| x.eq_ignore_ascii_case(&b.site)) {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(&b.site);
+                            ui.label(meta("Not monitored")).on_hover_text("No expiry or missing-certificate alerts for this one");
+                        });
+                    } else {
+                        ui.label(&b.site);
+                    }
                 });
                 match kind {
                     ServerKind::Iis => {
@@ -189,8 +221,8 @@ impl CertSyncApp {
         let compact = ui.available_width() < 900.0;
         let (cols, names): (Vec<f32>, Vec<&str>) = match (compact, full) {
             (true, _) => (vec![190.0, 0.45, 0.25, 0.30], vec!["Status", "Names", "Server", "Sites"]),
-            (false, true) => (vec![104.0, 108.0, 0.34, 0.16, 0.26, 0.24, 118.0], vec!["Status", "Expires", "Names", "Server", "Sites", "Issuer", "Thumbprint"]),
-            (false, false) => (vec![104.0, 108.0, 0.42, 0.22, 0.36], vec!["Status", "Expires", "Names", "Server", "Sites"]),
+            (false, true) => (vec![128.0, 108.0, 0.34, 0.16, 0.26, 0.24, 118.0], vec!["Status", "Expires", "Names", "Server", "Sites", "Issuer", "Thumbprint"]),
+            (false, false) => (vec![128.0, 108.0, 0.42, 0.22, 0.36], vec!["Status", "Expires", "Names", "Server", "Sites"]),
         };
         let mut copied = None;
         theme::table(ui, id, &cols).header(30.0, |mut r| head(&mut r, &names)).body(|mut body| {
@@ -201,11 +233,11 @@ impl CertSyncApp {
                         if compact {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
-                                theme::badge(ui, health_text(c), &c.health);
+                                theme::badge(ui, health_text(c), health_tone(c));
                                 ui.label(meta(if date.is_empty() { left.clone() } else { format!("{left} · {date}") }));
                             });
                         } else {
-                            theme::badge(ui, health_text(c), &c.health);
+                            theme::badge(ui, health_text(c), health_tone(c));
                         }
                     });
                     if !compact {
@@ -254,10 +286,11 @@ impl CertSyncApp {
 
     pub fn page_dashboard(&mut self, ui: &mut Ui) {
         let Some(s) = self.state.clone() else { return };
-        let n_crit = s.certs.iter().filter(|c| c.health == "critical" || c.health == "expired").count();
-        let n_warn = s.certs.iter().filter(|c| c.health == "warning").count();
+        let watched = || s.certs.iter().filter(|c| !c.unmonitored);
+        let n_crit = watched().filter(|c| c.health == "critical" || c.health == "expired").count();
+        let n_warn = watched().filter(|c| c.health == "warning").count();
         let up = s.servers.iter().filter(|x| x.status == "ok").count();
-        let bound = s.certs.iter().filter(|c| c.kind == "binding").count();
+        let bound = s.certs.iter().filter(|c| c.kind == "binding").map(|c| (&c.server, &c.thumbprint)).collect::<std::collections::HashSet<_>>().len();
         let flag = |bad: bool, c: egui::Color32| bad.then_some(c);
         theme::page_header(ui, "Dashboard", "Certificate health across every server CertSync manages.", |_| {});
         let stats = [
@@ -276,7 +309,7 @@ impl CertSyncApp {
             });
         }
         theme::section(ui, "Expiring soonest");
-        let soon: Vec<UiCert> = s.certs.iter().take(8).cloned().collect();
+        let soon: Vec<UiCert> = watched().take(8).cloned().collect();
         if soon.is_empty() {
             empty(ui, "No certificates found yet. Add servers, then press Scan.");
         } else {
@@ -331,7 +364,7 @@ impl CertSyncApp {
             .certs
             .iter()
             .filter(|c| match self.cert_filter {
-                1 => c.health != "ok",
+                1 => c.health != "ok" && !c.unmonitored,
                 2 => c.health == "ok",
                 _ => true,
             })
@@ -624,7 +657,7 @@ impl CertSyncApp {
                             && let Some(server) = cfg.servers.iter().find(|x| x.label() == srv.name)
                         {
                             let mut known_sites: Vec<String> = Vec::new();
-                            for site in srv.bindings.iter().map(|b| &b.site).chain(server.sync_sites.iter()) {
+                            for site in srv.bindings.iter().map(|b| &b.site).chain(&server.sync_sites).chain(&server.unmonitored_sites) {
                                 if !known_sites.iter().any(|k| k.eq_ignore_ascii_case(site)) {
                                     known_sites.push(site.clone());
                                 }
@@ -750,6 +783,7 @@ impl CertSyncApp {
                 ed.sites_requested = false;
                 ed.key_error = None;
                 ed.server.port = 0;
+                ed.server.unmonitored_sites.clear();
                 if ed.server.kind == ServerKind::Ssh && ed.server.deployments.is_empty() {
                     ed.server.deployments.push(Deployment::default());
                 }
@@ -877,7 +911,7 @@ impl CertSyncApp {
                                 theme::field(&mut c[1], "Check address", |ui| full(ui, &mut d.check, "optional, e.g. app.example.com:443"));
                             });
                             if d.name != before && !before.trim().is_empty() && !d.name.trim().is_empty() {
-                                for x in s.sync_sites.iter_mut().filter(|x| x.trim().eq_ignore_ascii_case(before.trim())) {
+                                for x in s.sync_sites.iter_mut().chain(&mut s.unmonitored_sites).filter(|x| x.trim().eq_ignore_ascii_case(before.trim())) {
                                     *x = d.name.trim().to_string();
                                 }
                             }
@@ -898,7 +932,7 @@ impl CertSyncApp {
             let (one, many) = noun(kind);
             ui.add_space(12.0);
             ui.label(theme::strong(format!("{} to update", theme::sentence(many))).color(ink()));
-            theme::hint(ui, &format!("Expiry checks and alerts always cover every {one}. This only limits which {many} a sync may change."));
+            theme::hint(ui, &format!("This limits which {many} a sync may change. What you get alerts for is set separately below."));
             ui.horizontal_wrapped(|ui| {
                 ui.radio_value(&mut s.sync_all_sites, true, format!("All {many}"));
                 ui.radio_value(&mut s.sync_all_sites, false, format!("Only the {many} I select"));
@@ -906,29 +940,21 @@ impl CertSyncApp {
             if kind == ServerKind::Npm {
                 theme::hint(ui, "Hosts on Let's Encrypt certificates are renewed by Nginx Proxy Manager and are never changed.");
             }
-            if !s.sync_all_sites && kind == ServerKind::Ssh {
-                let mut names: Vec<String> = Vec::new();
+            let mut names: Vec<String> = Vec::new();
+            if kind == ServerKind::Ssh {
                 for d in &s.deployments {
                     let name = d.name.trim();
                     if !name.is_empty() && !names.iter().any(|k| k.eq_ignore_ascii_case(name)) {
                         names.push(name.to_string());
                     }
                 }
+            }
+            if !s.sync_all_sites && kind == ServerKind::Ssh {
                 if names.is_empty() {
                     theme::hint(ui, "Name the locations above to choose from them.");
                 }
-                ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for name in &names {
-                        let mut on = s.sync_sites.iter().any(|x| x.eq_ignore_ascii_case(name));
-                        if ui.checkbox(&mut on, name).changed() {
-                            s.sync_sites.retain(|x| !x.eq_ignore_ascii_case(name));
-                            if on {
-                                s.sync_sites.push(name.clone());
-                            }
-                        }
-                    }
-                });
+                let on = std::cell::RefCell::new(&mut s.sync_sites);
+                site_checks(ui, &names, |n| on.borrow().iter().any(|x| x.eq_ignore_ascii_case(n)), |n, v| set_listed(&mut on.borrow_mut(), n, v));
                 if !names.is_empty() && !s.sync_sites.iter().any(|x| names.iter().any(|k| k.eq_ignore_ascii_case(x))) {
                     ui.label(RichText::new("Select at least one location.").color(warn()).size(13.0));
                 }
@@ -963,18 +989,8 @@ impl CertSyncApp {
                         action = Some("test");
                     }
                 });
-                ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for site in &ed.known_sites {
-                        let mut on = s.sync_sites.iter().any(|x| x.eq_ignore_ascii_case(site));
-                        if ui.checkbox(&mut on, site).changed() {
-                            s.sync_sites.retain(|x| !x.eq_ignore_ascii_case(site));
-                            if on {
-                                s.sync_sites.push(site.clone());
-                            }
-                        }
-                    }
-                });
+                let on = std::cell::RefCell::new(&mut s.sync_sites);
+                site_checks(ui, &ed.known_sites, |n| on.borrow().iter().any(|x| x.eq_ignore_ascii_case(n)), |n, v| set_listed(&mut on.borrow_mut(), n, v));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let placeholder = if kind == ServerKind::Npm { "e.g. app.example.com" } else { "e.g. Default Web Site" };
@@ -993,6 +1009,25 @@ impl CertSyncApp {
                 if s.sync_sites.is_empty() {
                     ui.label(RichText::new(format!("Select at least one {one}.")).color(warn()).size(13.0));
                 }
+            }
+            ui.add_space(12.0);
+            ui.label(theme::strong(format!("{} to monitor", theme::sentence(many))).color(ink()));
+            theme::hint(ui, &format!("An unticked {one} raises no expiry alerts and doesn't count on the Dashboard, so it can expire without warning."));
+            let listed = if kind == ServerKind::Ssh { &names } else { &ed.known_sites };
+            if listed.is_empty() {
+                if kind == ServerKind::Ssh || !s.sync_all_sites {
+                    theme::hint(ui, &format!("Every {one} is monitored. They're listed here once known."));
+                } else if !ed.testing && ui.add_enabled(!s.host.trim().is_empty(), egui::Button::new(format!("Load {many}"))).clicked() {
+                    action = Some("test");
+                }
+            } else {
+                let off = std::cell::RefCell::new(&mut s.unmonitored_sites);
+                site_checks(
+                    ui,
+                    listed,
+                    |name| !off.borrow().iter().any(|x| x.eq_ignore_ascii_case(name)),
+                    |name, on| set_listed(&mut off.borrow_mut(), name, !on),
+                );
             }
             if kind == ServerKind::Ssh {
                 ui.add_space(8.0);
@@ -1068,7 +1103,9 @@ impl CertSyncApp {
                                 *v = v.trim().to_string();
                             }
                         }
-                        s.sync_sites.retain(|x| s.deployments.iter().any(|d| d.name.eq_ignore_ascii_case(x.trim())));
+                        for list in [&mut s.sync_sites, &mut s.unmonitored_sites] {
+                            list.retain(|x| s.deployments.iter().any(|d| d.name.eq_ignore_ascii_case(x.trim())));
+                        }
                     }
                     match ed.index {
                         Some(i) if i < cfg.servers.len() => cfg.servers[i] = s,

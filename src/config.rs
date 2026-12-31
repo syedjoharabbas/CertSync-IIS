@@ -257,9 +257,11 @@ pub struct Server {
     pub password: String,
     pub use_ssl: bool,
     pub port: u16,
-    /// When false, sync only touches the IIS sites in `sync_sites`; monitoring still covers all sites.
+    /// When false, sync only touches the sites in `sync_sites`; what is monitored is set separately.
     pub sync_all_sites: bool,
     pub sync_sites: Vec<String>,
+    /// Sites that raise no alerts and don't count in the totals.
+    pub unmonitored_sites: Vec<String>,
     /// SSH: private key text (OpenSSH or PEM, without a passphrase), sealed like a password.
     pub private_key: String,
     /// SSH: run the remote commands through `sudo -n`.
@@ -280,6 +282,7 @@ impl Default for Server {
             port: 0,
             sync_all_sites: true,
             sync_sites: Vec::new(),
+            unmonitored_sites: Vec::new(),
             private_key: String::new(),
             sudo: false,
             deployments: Vec::new(),
@@ -294,6 +297,10 @@ impl Server {
 
     pub fn syncs_site(&self, site: &str) -> bool {
         self.sync_all_sites || self.sync_sites.iter().any(|s| s.eq_ignore_ascii_case(site))
+    }
+
+    pub fn monitors_site(&self, site: &str) -> bool {
+        !self.unmonitored_sites.iter().any(|s| s.eq_ignore_ascii_case(site))
     }
 
     fn validate_kind(&self) -> Result<(), String> {

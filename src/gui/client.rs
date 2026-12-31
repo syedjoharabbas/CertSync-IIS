@@ -73,6 +73,7 @@ pub struct UiServer {
     pub enabled: bool,
     pub sync_all_sites: bool,
     pub sync_sites: Vec<String>,
+    pub unmonitored_sites: Vec<String>,
     pub local: bool,
     pub status: String,
     pub error: String,
@@ -96,6 +97,7 @@ pub struct UiCert {
     pub not_after: i64,
     pub days_left: i64,
     pub health: String,
+    pub unmonitored: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Default)]

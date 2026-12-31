@@ -458,7 +458,7 @@ pub fn rollback(server: &Server, set: &ChangeSet, opt: &DeployOptions) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::history::BindingChange;
     use std::sync::{Arc, Mutex};
@@ -562,6 +562,10 @@ mod tests {
             ],
             ..Default::default()
         }
+    }
+
+    pub(crate) fn mock_server() -> Server {
+        Server { kind: crate::config::ServerKind::Npm, ..start(mock()).0 }
     }
 
     fn source() -> SourceCert {
