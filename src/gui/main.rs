@@ -3,6 +3,7 @@
 mod app;
 mod backend;
 mod client;
+mod find;
 mod pages;
 mod review;
 mod settings;

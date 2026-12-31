@@ -136,6 +136,7 @@ pub mod icons {
     pub const SUN: char = '\u{E706}';
     pub const MOON: char = '\u{E708}';
     pub const CLOSE: char = '\u{E711}';
+    pub const GLOBE: char = '\u{E774}';
 }
 
 fn load_font(name: &str) -> Option<Vec<u8>> {

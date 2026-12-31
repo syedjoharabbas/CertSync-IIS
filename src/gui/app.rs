@@ -1,9 +1,11 @@
 use crate::backend::{self, Backend, Mode};
 use crate::client::{Client, ConfigSaved, InboxData, UiState};
+use crate::find::Finder;
 use crate::settings::SettingsBuf;
 use crate::theme::{self, accent, crit, icons, ink, ink2, muted};
 use certsync::config::{Config, Endpoint, Server};
 use certsync::engine::RunSummary;
+use certsync::lookup::LookupResult;
 use certsync::requests::CsrRequest;
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Ui};
 use serde_json::{Value, json};
@@ -32,6 +34,8 @@ pub enum Msg {
     ServerTest(Result<(String, Vec<String>), String>),
     Done(Result<String, String>),
     Plan(Result<RunSummary, String>),
+    Lookup(u64, Result<LookupResult, String>),
+    FindScan(i64, Result<String, String>),
 }
 
 /// The "Sync now" review window: planned binding changes the user can tick before applying.
@@ -207,6 +211,8 @@ pub struct CertSyncApp {
     pub svc_account: String,
     pub svc_password: String,
     pub review: Option<Review>,
+    pub finder: Option<Finder>,
+    launch_find: Option<String>,
     pub theme_pref: ThemePref,
     title_dark: Option<bool>,
     pub zoom: f32,
@@ -248,6 +254,8 @@ impl CertSyncApp {
             svc_account: String::new(),
             svc_password: String::new(),
             review: None,
+            finder: None,
+            launch_find: None,
             theme_pref: ThemePref::load(),
             title_dark: None,
             zoom: load_zoom(),
@@ -359,6 +367,9 @@ impl CertSyncApp {
                     if self.page == Page::Inbox {
                         self.load_inbox();
                     }
+                    if let Some(q) = self.launch_find.take() {
+                        self.open_finder(&q, true);
+                    }
                 }
                 Msg::Connected(Err(e)) => self.conn = Conn::Failed(e),
                 Msg::State(r) => {
@@ -382,6 +393,7 @@ impl CertSyncApp {
                 }
                 Msg::Config(Err(e)) => self.toast(e, true),
                 Msg::Saved(Ok(saved), text) => {
+                    let scan = self.server_edit.as_ref().is_some_and(|e| e.scan_after);
                     let buf = SettingsBuf::from(&saved.config);
                     self.settings_base = buf.snapshot();
                     self.settings = Some(buf);
@@ -392,8 +404,13 @@ impl CertSyncApp {
                         self.toast("Restart CertSync for the API address or token change to apply.", false);
                     }
                     self.refresh_now();
+                    let cfg = self.cfg.clone();
+                    self.finder_saved(cfg.as_ref(), scan);
                 }
-                Msg::Saved(Err(e), _) => self.toast(e, true),
+                Msg::Saved(Err(e), _) => {
+                    self.finder_saved(None, false);
+                    self.toast(e, true);
+                }
                 Msg::Inbox(r) => {
                     self.busy = None;
                     match r {
@@ -429,6 +446,15 @@ impl CertSyncApp {
                             Err(e) => rv.error = Some(e),
                         }
                     }
+                    self.refresh_now();
+                }
+                Msg::Lookup(seq, r) => self.finder_result(seq, r),
+                Msg::FindScan(sent, r) => {
+                    match &r {
+                        Ok(t) => self.toast(t.clone(), false),
+                        Err(e) => self.toast(e.clone(), true),
+                    }
+                    self.finder_scan_queued(sent, r.is_ok());
                     self.refresh_now();
                 }
                 Msg::ServerTest(r) => {
@@ -486,6 +512,7 @@ impl CertSyncApp {
             (Conn::Failed(_), _) => ("Not connected".into(), crit()),
         };
         let ready = matches!(self.conn, Conn::Ready);
+        let compact = theme::has_icons() && ui.ctx().content_rect().width() < 1000.0;
         egui::Sides::new().height(34.0).shrink_left().truncate().show(
             ui,
             |ui| {
@@ -504,6 +531,18 @@ impl CertSyncApp {
                     }
                     if theme::icon_button(ui, icons::SCAN, "Scan").on_hover_text("Check every server and endpoint now").clicked() {
                         self.post_done("/api/run", json!({ "job": "scan" }), "Scan started");
+                    }
+                    let tip = "Find which server and certificate serve a site (Ctrl+K)";
+                    let find = if compact {
+                        let r = ui.add(egui::Button::new(theme::icon(icons::GLOBE, 14.0).color(ink2())));
+                        let enabled = ui.is_enabled();
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Find a site…"));
+                        r
+                    } else {
+                        theme::icon_button(ui, icons::GLOBE, "Find a site…")
+                    };
+                    if find.on_hover_text(tip).clicked() {
+                        self.open_finder("", false);
                     }
                 });
             },
@@ -635,9 +674,10 @@ impl CertSyncApp {
         });
     }
 
-    /// `--page <name>` and `--theme light|dark` open the window on a given page/theme without saving it.
+    /// `--page <name>` and `--theme light|dark` open the window on a given page/theme without saving it; `--find <site>` looks a site up once connected.
     fn apply_launch_args(&mut self) {
         let args: Vec<String> = std::env::args().collect();
+        self.launch_find = args.iter().position(|a| a == "--find").and_then(|i| args.get(i + 1)).cloned();
         let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(|s| s.to_ascii_lowercase());
         if let Some(p) = value("--page") {
             self.page = match p.as_str() {
@@ -879,6 +919,11 @@ impl eframe::App for CertSyncApp {
         }
         self.handle_messages();
         self.poll();
+        let modal = self.review.is_some() || self.server_edit.is_some() || self.csr_view.is_some() || self.confirm.is_some();
+        let find_key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+        if find_key && matches!(self.conn, Conn::Ready) && !modal {
+            self.finder_shortcut();
+        }
         ctx.request_repaint_after(Duration::from_secs(1));
 
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| p.is_file()).collect());
@@ -920,6 +965,7 @@ impl eframe::App for CertSyncApp {
         });
 
         self.review_dialog(&ctx);
+        self.find_dialog(&ctx);
         self.server_dialog(&ctx);
         self.csr_dialog(&ctx);
         self.confirm_dialog(&ctx);
