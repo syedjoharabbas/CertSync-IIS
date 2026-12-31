@@ -1,7 +1,7 @@
 use crate::app::{CertSyncApp, Confirm, ThemePref};
 use crate::backend::Mode;
 use crate::theme::{self, form_row as row, ink, warn};
-use certsync::config::{AcmeCert, Config, LETSENCRYPT, Level, SourceKind, WebhookKind};
+use certsync::config::{AcmeCert, Config, Https, LETSENCRYPT, Level, SourceKind, WebhookKind};
 use eframe::egui::{self, RichText, Ui};
 
 const LE_STAGING: &str = "https://acme-staging-v02.api.letsencrypt.org/directory";
@@ -118,6 +118,7 @@ impl CertSyncApp {
     }
 
     pub fn page_settings(&mut self, ui: &mut Ui) {
+        let info = self.access.clone();
         theme::page_header(ui, "Settings", "How CertSync runs, where certificates come from, and who gets told.", |_| {});
         ui.label(theme::section_title("Appearance"));
         ui.add_space(2.0);
@@ -378,6 +379,63 @@ impl CertSyncApp {
                 });
             });
         });
+
+        theme::section(ui, "Other machines");
+        let live = |k: &str| info[k].as_str().unwrap_or_default().to_string();
+        let shown = |ui: &mut Ui, label: &str, value: &str| {
+            if !value.is_empty() {
+                row(ui, label, |ui| {
+                    let r = ui.add(egui::Label::new(RichText::new(value).monospace().color(ink())).wrap());
+                    theme::copy_menu(&r, value);
+                });
+            }
+        };
+        theme::card(ui, |ui| {
+            ui.checkbox(&mut c.access.enabled, theme::strong("Use CertSync in a browser").color(ink()));
+            theme::hint(ui, "Opens the same pages in a browser, from this or other machines, with a user name and password. Keep it on your internal network.");
+            if c.access.enabled {
+                ui.add_space(6.0);
+                row(ui, "Listen address", |ui| text(ui, &mut c.access.listen, "e.g. 0.0.0.0:7443"));
+                row(ui, "HTTPS", |ui| {
+                    theme::segmented(ui, &mut c.access.https, &[(Https::Auto, "Own certificate"), (Https::Files, "Certificate files"), (Https::Off, "Off")]);
+                });
+                match c.access.https {
+                    Https::Auto => theme::hint(ui, "Browsers show a warning for CertSync's own certificate. Compare the fingerprint below once, or use certificate files."),
+                    Https::Files => {
+                        row(ui, "Certificate file", |ui| text(ui, &mut c.access.cert_path, "PEM, with the chain"));
+                        row(ui, "Key file", |ui| text(ui, &mut c.access.key_path, "PEM, without a password"));
+                    }
+                    Https::Off => {
+                        ui.label(RichText::new("Passwords and certificates would cross the network unencrypted. Only for use behind a proxy that adds HTTPS.").size(13.0).color(warn()));
+                    }
+                }
+                shown(ui, "Address", &live("url"));
+                shown(ui, "Fingerprint", &live("fingerprint"));
+                shown(ui, "Setup code", &live("setup_code"));
+                if !live("setup_code").is_empty() {
+                    theme::hint(ui, "Open the address, enter this code once, and choose your user name and password.");
+                }
+                if !live("url").is_empty() && ui.button("Open in browser").clicked() {
+                    let port = c.access.listen.rsplit(':').next().unwrap_or("7443");
+                    let scheme = if c.access.https == Https::Off { "http" } else { "https" };
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{scheme}://localhost:{port}")));
+                }
+            }
+        });
+        ui.add_space(8.0);
+        theme::card(ui, |ui| {
+            ui.checkbox(&mut c.helper.enabled, theme::strong("Let a CertSync on another machine manage IIS through this one").color(ink()));
+            theme::hint(ui, "For CertSync on Linux or in Docker, which can't manage IIS itself. Whoever has the pairing token can change IIS certificates here and on the servers this machine reaches.");
+            if c.helper.enabled {
+                ui.add_space(6.0);
+                row(ui, "Listen address", |ui| text(ui, &mut c.helper.listen, "e.g. 0.0.0.0:7444"));
+                shown(ui, "Address", &live("helper_url"));
+                shown(ui, "Pairing token", &live("helper_token"));
+                shown(ui, "Fingerprint", &live("helper_fingerprint"));
+                theme::hint(ui, "On the other machine, add these under Settings > Windows helpers.");
+            }
+        });
+        theme::hint(ui, "Save, then restart CertSync to apply. Windows Firewall must allow the port before other machines can connect.");
 
         theme::section(ui, "Local API (advanced)");
         theme::card(ui, |ui| {

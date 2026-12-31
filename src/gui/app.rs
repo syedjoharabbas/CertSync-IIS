@@ -36,6 +36,7 @@ pub enum Msg {
     Plan(Result<RunSummary, String>),
     Lookup(u64, Result<LookupResult, String>),
     FindScan(i64, Result<String, String>),
+    Access(Result<Value, String>),
 }
 
 /// The "Sync now" review window: planned binding changes the user can tick before applying.
@@ -219,6 +220,8 @@ pub struct CertSyncApp {
     pub svc_account: String,
     pub svc_password: String,
     pub review: Option<Review>,
+    /// Addresses, codes and fingerprints of browser access and the helper service.
+    pub access: Value,
     pub finder: Option<Finder>,
     launch_find: Option<String>,
     pub theme_pref: ThemePref,
@@ -263,6 +266,7 @@ impl CertSyncApp {
             svc_account: String::new(),
             svc_password: String::new(),
             review: None,
+            access: Value::Null,
             finder: None,
             launch_find: None,
             theme_pref: ThemePref::load(),
@@ -310,6 +314,10 @@ impl CertSyncApp {
     pub fn load_inbox(&self) {
         self.request(|c| Msg::Inbox(c.get("/api/inbox")));
         self.request(|c| Msg::Requests(c.get("/api/requests")));
+    }
+
+    pub fn load_access(&self) {
+        self.request(|c| Msg::Access(c.get("/api/access")));
     }
 
     pub fn save_config(&self, cfg: Config, toast: &str) {
@@ -376,6 +384,7 @@ impl CertSyncApp {
                     if self.page == Page::Inbox {
                         self.load_inbox();
                     }
+                    self.load_access();
                     if let Some(q) = self.launch_find.take() {
                         self.open_finder(&q, true);
                     }
@@ -409,6 +418,7 @@ impl CertSyncApp {
                     self.cfg = Some(saved.config);
                     self.server_edit = None;
                     self.toast(text, false);
+                    self.load_access();
                     if saved.restart_required {
                         self.toast("Restart CertSync for the API address or token change to apply.", false);
                     }
@@ -457,6 +467,7 @@ impl CertSyncApp {
                     }
                     self.refresh_now();
                 }
+                Msg::Access(r) => self.access = r.unwrap_or_default(),
                 Msg::Lookup(seq, r) => self.finder_result(seq, r),
                 Msg::FindScan(sent, r) => {
                     match &r {
@@ -738,6 +749,9 @@ impl CertSyncApp {
     }
     pub fn go(&mut self, page: Page) {
         self.page = page;
+        if page == Page::Settings {
+            self.load_access();
+        }
         match page {
             Page::Inbox => self.load_inbox(),
             Page::Settings | Page::Servers
