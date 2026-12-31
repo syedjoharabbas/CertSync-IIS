@@ -71,6 +71,43 @@ pub fn build(key_pkcs8: &[u8], chain_der: &[Vec<u8>], password: &str) -> Result<
         .map_err(|e| format!("cannot write PFX: {e}"))
 }
 
+pub fn pem(label: &str, der: &[u8]) -> String {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut out = format!("-----BEGIN {label}-----\n");
+    for chunk in b64.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+        out.push('\n');
+    }
+    out.push_str(&format!("-----END {label}-----\n"));
+    out
+}
+
+/// A PFX as the PEM files Linux software expects; `chain` holds the intermediates without the self-signed root.
+pub struct PemParts {
+    pub key: String,
+    pub leaf: String,
+    pub chain: String,
+}
+
+impl PemParts {
+    pub fn full_chain(&self) -> String {
+        format!("{}{}", self.leaf, self.chain)
+    }
+}
+
+pub fn pem_parts(data: &[u8], password: &str) -> Result<PemParts, String> {
+    let ks = KeyStore::from_pkcs12(data, password, Pkcs12ImportPolicy::Strict)
+        .map_err(|e| format!("cannot open PFX (wrong password?): {e}"))?;
+    let (_, chain) = ks.private_key_chain().ok_or("PFX has no certificate with a private key")?;
+    let (leaf, rest) = chain.certs().split_first().ok_or("PFX private key has no certificate")?;
+    Ok(PemParts {
+        key: pem("PRIVATE KEY", chain.key().as_der()),
+        leaf: pem("CERTIFICATE", leaf.as_der()),
+        chain: rest.iter().filter(|c| c.subject() != c.issuer()).map(|c| pem("CERTIFICATE", c.as_der())).collect(),
+    })
+}
+
 pub fn pem_to_der_chain(pem: &str) -> Vec<Vec<u8>> {
     use base64::Engine;
     let mut out = Vec::new();
@@ -143,6 +180,37 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let text = String::from_utf8_lossy(&out.stdout);
         assert_eq!(text.trim(), format!("{}|True|2", thumbprint(&der)), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[test]
+    fn pem_parts_split_key_leaf_and_intermediates() {
+        let root_key = rcgen::KeyPair::generate().unwrap();
+        let mut root_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        root_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        root_params.distinguished_name.push(rcgen::DnType::CommonName, "Test Root");
+        let root = root_params.self_signed(&root_key).unwrap();
+        let root_issuer = rcgen::Issuer::new(root_params, root_key);
+        let int_key = rcgen::KeyPair::generate().unwrap();
+        let mut int_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        int_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        int_params.distinguished_name.push(rcgen::DnType::CommonName, "Test Intermediate");
+        let int = int_params.signed_by(&int_key, &root_issuer).unwrap();
+        let int_issuer = rcgen::Issuer::new(int_params, int_key);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut leaf_params = rcgen::CertificateParams::new(vec!["app.example.test".to_string()]).unwrap();
+        leaf_params.distinguished_name.push(rcgen::DnType::CommonName, "app.example.test");
+        let leaf = leaf_params.signed_by(&key, &int_issuer).unwrap();
+        let pfx = build(&key.serialize_der(), &[leaf.der().to_vec(), int.der().to_vec(), root.der().to_vec()], "pw").unwrap();
+
+        let parts = pem_parts(&pfx, "pw").unwrap();
+        assert_eq!(pem_to_der_chain(&parts.leaf), vec![leaf.der().to_vec()]);
+        assert_eq!(pem_to_der_chain(&parts.chain), vec![int.der().to_vec()]);
+        assert_eq!(pem_to_der_chain(&parts.full_chain()), vec![leaf.der().to_vec(), int.der().to_vec()]);
+        assert!(parts.key.starts_with("-----BEGIN PRIVATE KEY-----\n"));
+        let blocks = crate::keys::pem_blocks(&parts.key);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].der, key.serialize_der());
+        assert!(pem_parts(&pfx, "wrong").is_err());
     }
 
     #[test]
