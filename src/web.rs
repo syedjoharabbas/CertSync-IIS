@@ -72,7 +72,7 @@ fn handle(app: &App, mut req: Request) {
     let method = req.method().clone();
     let token = secret::reveal_or_empty(&app.cfg.read().unwrap().web.token);
     if !path.starts_with("/api/") {
-        return fail(req, 404, "CertSync IIS API; use the desktop app");
+        return fail(req, 404, "CertSync Manager API; use the desktop app");
     }
     let given = header(&req, "Authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
     if token.is_empty() || !util::eq_ct(given, &token) {
@@ -142,7 +142,7 @@ fn handle(app: &App, mut req: Request) {
                         level: Level::Critical,
                         server: "",
                         title: "Test alert".into(),
-                        message: "This is a test from CertSync IIS. If you can read this, the channel works.".into(),
+                        message: "This is a test from CertSync Manager. If you can read this, the channel works.".into(),
                     },
                     0,
                 )

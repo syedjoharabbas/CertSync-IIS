@@ -90,7 +90,7 @@ impl CertSyncApp {
             match mode {
                 Some(Mode::Service) => {
                     theme::badge(ui, "running as a Windows service", "ok");
-                    theme::hint(ui, "The \"CertSync IIS\" service runs scans, syncs and alerts in the background, even when this window is closed or you sign out.");
+                    theme::hint(ui, "The \"CertSync Manager\" service runs scans, syncs and alerts in the background, even when this window is closed or you sign out.");
                     ui.add_space(6.0);
                     if ui.button("Stop running as a service…").clicked() {
                         self.confirm = Some(Confirm::SwitchMode(Mode::Standalone));
@@ -368,7 +368,7 @@ impl CertSyncApp {
             ui.add_space(8.0);
             theme::card(ui, |ui| {
                 ui.checkbox(&mut al.event_log.enabled, theme::strong("Windows Event Log").color(ink()));
-                theme::hint(ui, "Application log, source \"CertSync IIS\", event IDs 1000 / 2000 / 3000.");
+                theme::hint(ui, "Application log, source \"CertSync Manager\", event IDs 1000 / 2000 / 3000.");
             });
             ui.add_space(8.0);
             theme::card(ui, |ui| {

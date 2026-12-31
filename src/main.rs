@@ -6,13 +6,13 @@ use certsync::{alerts, ps, service, sources, util, web};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-const USAGE: &str = "CertSync IIS - certificate sync and expiry monitor for IIS
+const USAGE: &str = "CertSync Manager - certificate sync and expiry monitor for IIS, Nginx Proxy Manager and Linux/Docker hosts
 
 USAGE:
-    certsync [--config <file>] [command]
+    certsyncmgr [--config <file>] [command]
 
 COMMANDS:
-    ui                 Open the CertSync IIS desktop app
+    ui                 Open the CertSync Manager desktop app
     run                Run the scheduler and local API in the foreground (what the app starts in standalone mode)
     sync [--dry-run]   Deploy newer certificates from the configured source, then scan
     scan               Check every server and endpoint; exit code 0 ok, 1 warning, 2 critical
@@ -28,7 +28,7 @@ COMMANDS:
     service uninstall | start | stop | status
     version
 
-Data folder: %ProgramData%\\CertSync IIS (config.toml, alerts, logs, ACME state).
+Data folder: %ProgramData%\\CertSync Manager (config.toml, alerts, logs, ACME state).
 Run from an elevated prompt: reading and changing IIS bindings needs administrator rights.
 ";
 
@@ -73,7 +73,7 @@ fn real_main() -> Result<i32, String> {
             return Ok(0);
         }
         "run" | "sync" | "scan" | "check" | "lookup" | "test-alert" | "config" | "inbox" | "history" | "rollback" | "release" => {}
-        other => return Err(format!("unknown command '{other}'. Run 'certsync help'.")),
+        other => return Err(format!("unknown command '{other}'. Run 'certsyncmgr help'.")),
     }
 
     let paths = Paths::resolve(config_path);
@@ -82,6 +82,7 @@ fn real_main() -> Result<i32, String> {
         println!("data folder : {}", paths.dir.display());
         return Ok(0);
     }
+    service::adopt_old_data(&paths)?;
     std::fs::create_dir_all(&paths.dir)
         .map_err(|e| format!("cannot create {} ({e}); run from an elevated prompt", paths.dir.display()))?;
     util::init_log(&paths.logs(), true);
@@ -113,7 +114,7 @@ fn real_main() -> Result<i32, String> {
             })
         }
         "check" => {
-            let host = rest.first().ok_or("usage: certsync check <host>")?;
+            let host = rest.first().ok_or("usage: certsyncmgr check <host>")?;
             let cfg = app.config();
             let server = cfg
                 .servers
@@ -139,7 +140,7 @@ fn real_main() -> Result<i32, String> {
             Ok(0)
         }
         "lookup" => {
-            let site = rest.first().ok_or("usage: certsync lookup <site>")?;
+            let site = rest.first().ok_or("usage: certsyncmgr lookup <site>")?;
             print_lookup(&lookup::lookup(&app, site)?);
             Ok(0)
         }
@@ -188,7 +189,7 @@ fn real_main() -> Result<i32, String> {
             let alert = alerts::Alert {
                 level: config::Level::Critical,
                 title: "Test alert".into(),
-                message: "This is a test from CertSync IIS.".into(),
+                message: "This is a test from CertSync Manager.".into(),
                 ..Default::default()
             };
             let errors = alerts::notify(&cfg.alerts, &[alert]);
@@ -214,7 +215,7 @@ fn run_foreground(app: Arc<App>) -> Result<i32, String> {
     }
     let sched_app = app.clone();
     let scheduler = std::thread::spawn(move || sched_app.scheduler());
-    println!("CertSync IIS {} running, API on {addr} (Ctrl+C to stop)", env!("CARGO_PKG_VERSION"));
+    println!("CertSync Manager {} running, API on {addr} (Ctrl+C to stop)", env!("CARGO_PKG_VERSION"));
     web::serve(app.clone())?;
     let _ = scheduler.join();
     Ok(0)

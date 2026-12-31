@@ -21,7 +21,7 @@ if ($a.mail) {
 }
 
 if ($a.events) {
-    $src = 'CertSync IIS'
+    $src = 'CertSync Manager'
     $exists = $false
     try { $exists = [System.Diagnostics.EventLog]::SourceExists($src) } catch { }
     if (-not $exists) { New-EventLog -LogName Application -Source $src }

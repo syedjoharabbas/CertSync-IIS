@@ -1,15 +1,15 @@
-# CertSync IIS
+# CertSync Manager
 
-**A lightweight certificate syncer and expiry monitor for Microsoft IIS, written in Rust.**
+**A lightweight certificate syncer and expiry monitor for IIS, Nginx Proxy Manager and Linux/Docker hosts, written in Rust.**
 
-CertSync IIS keeps track of every HTTPS binding on your IIS servers, warns you before certificates expire, and (when you ask it to) moves bindings onto renewed certificates safely: it backs up the IIS configuration first, checks that the site really serves the new certificate afterwards, and rolls back on its own if it doesn't.
+CertSync Manager keeps track of every HTTPS binding on your IIS servers, warns you before certificates expire, and (when you ask it to) moves bindings onto renewed certificates safely: it backs up the IIS configuration first, checks that the site really serves the new certificate afterwards, and rolls back on its own if it doesn't.
 
 It can do the same for sites behind **Nginx Proxy Manager** and for certificate files on **Linux and Docker hosts**, all from one place.
 
 It is two small Windows executables with no runtime to install: a native desktop app and a command-line tool that also runs as a Windows service.
 
-[![CI](https://github.com/syedjoharabbas/CertSync-IIS/actions/workflows/ci.yml/badge.svg)](https://github.com/syedjoharabbas/CertSync-IIS/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/syedjoharabbas/CertSync-IIS)](https://github.com/syedjoharabbas/CertSync-IIS/releases)
+[![CI](https://github.com/syedjoharabbas/CertSync-Manager/actions/workflows/ci.yml/badge.svg)](https://github.com/syedjoharabbas/CertSync-Manager/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/syedjoharabbas/CertSync-Manager)](https://github.com/syedjoharabbas/CertSync-Manager/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 ---
@@ -49,7 +49,7 @@ It is two small Windows executables with no runtime to install: a native desktop
 
 Renewing an IIS certificate by hand means importing a PFX on every server, then opening every site, every binding, and picking the new certificate from a list where several entries share the same name. It's easy to miss a binding on a non-standard port, and nobody notices until that site expires.
 
-CertSync IIS does the boring parts:
+CertSync Manager does the boring parts:
 
 - It **finds** every HTTPS binding on every server and shows which certificate each one uses and when it expires.
 - It **warns** you in advance, in the app and through email, Teams, Slack, a webhook or the Windows Event Log.
@@ -106,10 +106,10 @@ CertSync IIS does the boring parts:
 
 ```mermaid
 flowchart LR
-    subgraph PC["Machine running CertSync IIS"]
-        GUI["CertSyncIIS.exe<br/>desktop app"]
-        ENG["certsync.exe<br/>engine (standalone child process<br/>or Windows service)"]
-        DATA[("%ProgramData%\CertSync IIS<br/>config, state, history, inbox")]
+    subgraph PC["Machine running CertSync Manager"]
+        GUI["CertSyncManager.exe<br/>desktop app"]
+        ENG["certsyncmgr.exe<br/>engine (standalone child process<br/>or Windows service)"]
+        DATA[("%ProgramData%\CertSync Manager<br/>config, state, history, inbox")]
         GUI -- "local API<br/>127.0.0.1:7380 + token" --> ENG
         ENG --- DATA
     end
@@ -121,8 +121,8 @@ flowchart LR
     SRC["Certificate source<br/>Inbox / folder / ACME / master"] --> ENG
 ```
 
-- **The engine** (`certsync.exe`) does all the work: scheduling, scanning, syncing, alerting and history. It talks to IIS through small embedded PowerShell scripts that use `Microsoft.Web.Administration`, run locally or on remote servers with `Invoke-Command`. Nginx Proxy Manager is reached through its own API, and Linux hosts with Windows' built-in `ssh.exe`.
-- **The desktop app** (`CertSyncIIS.exe`) is only a client. It talks to the engine over a local HTTP API on `127.0.0.1:7380`, protected by a token. In standalone mode the app starts the engine itself, hidden, and stops it when you close the window. In service mode it connects to the running service.
+- **The engine** (`certsyncmgr.exe`) does all the work: scheduling, scanning, syncing, alerting and history. It talks to IIS through small embedded PowerShell scripts that use `Microsoft.Web.Administration`, run locally or on remote servers with `Invoke-Command`. Nginx Proxy Manager is reached through its own API, and Linux hosts with Windows' built-in `ssh.exe`.
+- **The desktop app** (`CertSyncManager.exe`) is only a client. It talks to the engine over a local HTTP API on `127.0.0.1:7380`, protected by a token. In standalone mode the app starts the engine itself, hidden, and stops it when you close the window. In service mode it connects to the running service.
 
 A **scan** reads every server's bindings and certificate store. It never changes anything.
 
@@ -147,21 +147,29 @@ Nothing else is required: no .NET runtime to install, no database, no web server
 
 ## Install
 
-1. Download the latest `CertSync-IIS-vX.Y.Z-windows-x64.zip` from [Releases](https://github.com/syedjoharabbas/CertSync-IIS/releases).
+1. Download the latest `CertSync-Manager-vX.Y.Z-windows-x64.zip` from [Releases](https://github.com/syedjoharabbas/CertSync-Manager/releases).
 2. Optionally, verify it against the `.sha256` file next to it:
    ```powershell
-   (Get-FileHash .\CertSync-IIS-v0.2.0-windows-x64.zip -Algorithm SHA256).Hash
+   (Get-FileHash .\CertSync-Manager-v0.3.0-windows-x64.zip -Algorithm SHA256).Hash
    ```
-3. Extract it to a folder such as `C:\Program Files\CertSync IIS\`. Keep `CertSyncIIS.exe` and `certsync.exe` **in the same folder**; the app looks for the engine next to itself.
-4. Start **CertSyncIIS.exe** and accept the administrator (UAC) prompt.
+3. Extract it to a folder such as `C:\Program Files\CertSync Manager\`. Keep `CertSyncManager.exe` and `certsyncmgr.exe` **in the same folder**; the app looks for the engine next to itself.
+4. Start **CertSyncManager.exe** and accept the administrator (UAC) prompt.
 
-> **"Windows protected your PC"?** The executables aren't code-signed, so Microsoft Defender SmartScreen may warn the first time you run them. Click **More info → Run anyway**. To check the files are the ones published here, compare the zip's SHA-256 with the `.sha256` file (step 2), or build them yourself from source. If Windows marked the extracted files as downloaded from the internet, you can clear that once with `Get-ChildItem "C:\Program Files\CertSync IIS" | Unblock-File`.
+> **"Windows protected your PC"?** The executables aren't code-signed, so Microsoft Defender SmartScreen may warn the first time you run them. Click **More info → Run anyway**. To check the files are the ones published here, compare the zip's SHA-256 with the `.sha256` file (step 2), or build them yourself from source. If Windows marked the extracted files as downloaded from the internet, you can clear that once with `Get-ChildItem "C:\Program Files\CertSync Manager" | Unblock-File`.
 
-To uninstall: in **Settings**, choose *Stop running as a service* if you enabled it. Then delete the folder, and `%ProgramData%\CertSync IIS\` if you don't want to keep the configuration and history.
+To uninstall: in **Settings**, choose *Stop running as a service* if you enabled it. Then delete the folder, and `%ProgramData%\CertSync Manager\` if you don't want to keep the configuration and history.
+
+### Upgrading from CertSync IIS
+
+Up to version 0.2.0 this app was called **CertSync IIS**. Close it, then start CertSync Manager: it renames the data folder `%ProgramData%\CertSync IIS` to `%ProgramData%\CertSync Manager`, so your servers, saved passwords, Inbox and history are kept.
+
+- **If you used the Windows service,** remove the old one first, in an administrator prompt: `sc.exe stop CertSyncIIS`, then `sc.exe delete CertSyncIIS`. Afterwards turn the service on again in Settings.
+- **Scripts and scheduled tasks:** `certsync.exe` is now `certsyncmgr.exe`. The commands are the same.
+- **Event Log:** new entries use the source *CertSync Manager*.
 
 ## First run
 
-On first start CertSync creates `%ProgramData%\CertSync IIS\config.toml` with safe defaults:
+On first start CertSync creates `%ProgramData%\CertSync Manager\config.toml` with safe defaults:
 
 - **Certificate source: None.** CertSync only scans and alerts. Nothing is ever changed until you pick a source.
 - **Automatic sync: off.** Even with a source, bindings only change when you click **Sync now…** and approve the review.
@@ -214,7 +222,7 @@ If the address has no reverse DNS name, or its `Server` header shows something o
 - Tab moves through controls in the order you see them, and Esc closes dialogs.
 - Right-click any field for Copy/Paste; any label can be selected and copied.
 - The theme can be Auto (follows Windows), Light or Dark.
-- UI preferences are stored per user in `%APPDATA%\CertSync IIS\ui.json`.
+- UI preferences are stored per user in `%APPDATA%\CertSync Manager\ui.json`.
 - Launch options `--page <dashboard|certificates|inbox|servers|alerts|activity|settings>` and `--theme <light|dark>` open the app on a given page or theme without saving it. `--find <site>` opens **Find a site** with that address and looks it up once the app is connected.
 
 ## Certificate sources
@@ -355,8 +363,8 @@ Channels, configured in **Settings → Alerts**:
 |---|---|
 | **Email (SMTP)** | Host, port, TLS, from, comma-separated recipients, optional username and password. |
 | **Webhook** | Microsoft Teams, Slack, or generic JSON, posted to a URL. |
-| **Windows Event Log** | Application log, source `CertSync IIS`. Event ID **1000** info, **2000** warning, **3000** critical. On by default. |
-| **Report** | An HTML and JSON report written after every scan (default `%ProgramData%\CertSync IIS\reports`). |
+| **Windows Event Log** | Application log, source `CertSync Manager`. Event ID **1000** info, **2000** warning, **3000** critical. On by default. |
+| **Report** | An HTML and JSON report written after every scan (default `%ProgramData%\CertSync Manager\reports`). |
 
 **Notify for** sets the lowest level that's *sent* (the Alerts page always shows everything). **Repeat unacknowledged alerts every N hours** (24 by default; 0 sends once) controls reminders.
 
@@ -368,7 +376,7 @@ CertSync manages remote servers with `Invoke-Command`. On each target:
 Enable-PSRemoting -Force
 ```
 
-In **Servers → Add server**, enter the host name (use the DNS name, not the IP, for Kerberos), and optionally a username and password, HTTPS (port 5986) and a custom port. **Test** checks the connection and lists the server's HTTPS bindings. `certsync check <host>` does the same from the command line.
+In **Servers → Add server**, enter the host name (use the DNS name, not the IP, for Kerberos), and optionally a username and password, HTTPS (port 5986) and a custom port. **Test** checks the connection and lists the server's HTTPS bindings. `certsyncmgr check <host>` does the same from the command line.
 
 **Domain-joined machine:** Kerberos works with the host name. Leave the username empty to use the account CertSync runs as, or enter `DOMAIN\user` and a password.
 
@@ -423,7 +431,7 @@ On a deployment, CertSync copies the current files to `<file>.certsync-<time>`, 
 | | Standalone (default) | Windows service |
 |---|---|---|
 | Runs | While the app window is open | Always, including after sign-out and reboot |
-| Engine | `certsync.exe run`, started hidden by the app and stopped when the app closes | The `CertSync IIS` service (automatic start, restart on failure) |
+| Engine | `certsyncmgr.exe run`, started hidden by the app and stopped when the app closes | The `CertSync Manager` service (automatic start, restart on failure) |
 | Remote servers | As the signed-in admin, or with per-server credentials | As the service account, or with per-server credentials |
 
 Switch in **Settings → How CertSync runs**. **Run as a Windows service…** installs and starts the service under LocalSystem, or under an account you enter:
@@ -433,19 +441,19 @@ Switch in **Settings → How CertSync runs**. **Run as a Windows service…** in
 **Stop running as a service…** removes it again. The same is available from the CLI:
 
 ```powershell
-certsync service install --account CORP\svc-certsync --password "…"
-certsync service status
-certsync service uninstall
+certsyncmgr service install --account CORP\svc-certsync --password "…"
+certsyncmgr service status
+certsyncmgr service uninstall
 ```
 
 ## Command line
 
-`certsync.exe` is the engine and a full CLI. Run it from an elevated prompt.
+`certsyncmgr.exe` is the engine and a full CLI. Run it from an elevated prompt.
 
 ```text
 certsync [--config <file>] [command]
 
-ui                 Open the CertSync IIS desktop app
+ui                 Open the CertSync Manager desktop app
 run                Run the scheduler and local API in the foreground
 sync [--dry-run]   Deploy newer certificates from the configured source, then scan
 scan               Check every server and endpoint; exit code 0 ok, 1 warning, 2 critical
@@ -466,23 +474,23 @@ Examples:
 
 ```powershell
 # Use from Task Scheduler or a monitoring system: exit code reflects the worst certificate
-certsync scan; if ($LASTEXITCODE -ge 2) { Write-Warning "critical certificates" }
+certsyncmgr scan; if ($LASTEXITCODE -ge 2) { Write-Warning "critical certificates" }
 
 # See what a sync would change, without changing anything
-certsync sync --dry-run
+certsyncmgr sync --dry-run
 
 # Find which server, binding and certificate serve a site
-certsync lookup https://shop.example.com:8443/
+certsyncmgr lookup https://shop.example.com:8443/
 
 # Use a separate config and data folder (handy for testing)
-certsync --config D:\certsync-test\config.toml scan
+certsyncmgr --config D:\certsync-test\config.toml scan
 ```
 
-`certsync run` fails if port 7380 is already in use, which usually means the app or the service is already running.
+`certsyncmgr run` fails if port 7380 is already in use, which usually means the app or the service is already running.
 
 ## Configuration reference
 
-Everything in the app is stored in `%ProgramData%\CertSync IIS\config.toml`. You can also edit it by hand. Secrets (passwords, webhook URL, API token) can be typed in plain text; they are sealed with DPAPI (`dpapi:…`) the next time CertSync loads the file.
+Everything in the app is stored in `%ProgramData%\CertSync Manager\config.toml`. You can also edit it by hand. Secrets (passwords, webhook URL, API token) can be typed in plain text; they are sealed with DPAPI (`dpapi:…`) the next time CertSync loads the file.
 
 ```toml
 endpoints = []                          # extra TLS endpoints, see below
@@ -606,7 +614,7 @@ check = "shop.example.com:443"
 
 ## Data folder
 
-`%ProgramData%\CertSync IIS\`
+`%ProgramData%\CertSync Manager\`
 
 | Path | Contents |
 |---|---|
@@ -680,7 +688,7 @@ The release executables aren't code-signed, so SmartScreen doesn't recognise the
 The address has no reverse DNS name, or it points at something in front of IIS (a load balancer or proxy) that says so in its `Server` header. Add the IIS server by its own name in **Servers**, scan, and look the site up again. A proxy that passes IIS's header through looks like IIS, so check a suggested server with **Test** before saving it.
 
 **Where are the logs?**
-`%ProgramData%\CertSync IIS\logs\certsync.log`, plus the Windows Event Log (Application, source `CertSync IIS`) if enabled.
+`%ProgramData%\CertSync Manager\logs\certsync.log`, plus the Windows Event Log (Application, source `CertSync Manager`) if enabled.
 
 ## Building from source
 
@@ -690,15 +698,15 @@ You need Rust (stable, edition 2024) on Windows x64 with the MSVC toolchain.
 winget install Rustlang.Rustup
 rustup default stable
 
-git clone https://github.com/syedjoharabbas/CertSync-IIS.git
-cd CertSync-IIS
+git clone https://github.com/syedjoharabbas/CertSync-Manager.git
+cd CertSync-Manager
 cargo build --release
 ```
 
 Output:
 
-- `target\release\CertSyncIIS.exe`: the desktop app. Its manifest requests administrator rights.
-- `target\release\certsync.exe`: the engine, service and CLI.
+- `target\release\CertSyncManager.exe`: the desktop app. Its manifest requests administrator rights.
+- `target\release\certsyncmgr.exe`: the engine, service and CLI.
 
 The release profile is tuned for size (`opt-level = "z"`, LTO, a single codegen unit, stripped symbols).
 
@@ -716,10 +724,10 @@ Releases are built by GitHub Actions (free for public repositories):
 1. Bump `version` in `Cargo.toml` and commit.
 2. Tag and push:
    ```powershell
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag v0.3.0
+   git push origin v0.3.0
    ```
-3. The **Release** workflow checks that the tag matches `Cargo.toml`, runs the tests, builds both executables, and publishes `CertSync-IIS-v0.2.0-windows-x64.zip` with a `.sha256` file and generated release notes.
+3. The **Release** workflow checks that the tag matches `Cargo.toml`, runs the tests, builds both executables, and publishes `CertSync-Manager-v0.3.0-windows-x64.zip` with a `.sha256` file and generated release notes.
 
 The **CI** workflow runs clippy and the tests on every push to `main` and on every pull request.
 
@@ -728,7 +736,7 @@ The **CI** workflow runs clippy and the tests on every push to `main` and on eve
 ```text
 src/
   lib.rs          crate root
-  main.rs         certsync.exe: CLI entry point
+  main.rs         certsyncmgr.exe: CLI entry point
   util.rs         logging, time, random tokens, parallel map
   config.rs       config model, defaults, validation, data folder paths and ACL
   secret.rs       machine-scope DPAPI seal / reveal
@@ -750,7 +758,7 @@ src/
   engine.rs       scheduler, scan, sync, verification, state and reports
   web.rs          local HTTP API used by the desktop app
   service.rs      Windows service install / run / control
-  gui/            CertSyncIIS.exe: egui desktop app
+  gui/            CertSyncManager.exe: egui desktop app
     main.rs       window setup
     app.rs        app state, navigation, top bar, toasts
     backend.rs    starts or attaches to the engine (standalone / service)
@@ -761,7 +769,7 @@ src/
     find.rs       "Find a site" dialog
     settings.rs   Settings page
     theme.rs      palette, typography, widgets
-build.rs          embeds the administrator manifest into CertSyncIIS.exe
+build.rs          embeds the administrator manifest into CertSyncManager.exe
 ```
 
 ## License

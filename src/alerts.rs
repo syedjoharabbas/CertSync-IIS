@@ -166,7 +166,7 @@ pub fn notify(cfg: &AlertCfg, alerts: &[Alert]) -> Vec<String> {
     let mut errors = Vec::new();
     let worst = alerts.iter().map(|a| a.level).max().unwrap_or(Level::Info);
     let host = std::env::var("COMPUTERNAME").unwrap_or_default();
-    let subject = format!("[CertSync IIS] {} {} alert(s) from {host}", alerts.len(), level_name(worst).to_lowercase());
+    let subject = format!("[CertSync Manager] {} {} alert(s) from {host}", alerts.len(), level_name(worst).to_lowercase());
 
     if cfg.webhook.enabled
         && let Err(e) = send_webhook(cfg, &subject, &alerts) {
@@ -189,7 +189,7 @@ pub fn notify(cfg: &AlertCfg, alerts: &[Alert]) -> Vec<String> {
             })
             .collect();
         let body = format!(
-            "<p>CertSync IIS on <b>{}</b> reported:</p><table border=\"1\" cellpadding=\"6\" cellspacing=\"0\" style=\"border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:13px\"><tr><th>Level</th><th>Server</th><th>Alert</th><th>Details</th></tr>{rows}</table>",
+            "<p>CertSync Manager on <b>{}</b> reported:</p><table border=\"1\" cellpadding=\"6\" cellspacing=\"0\" style=\"border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:13px\"><tr><th>Level</th><th>Server</th><th>Alert</th><th>Details</th></tr>{rows}</table>",
             esc(&host)
         );
         args["mail"] = json!({
@@ -249,7 +249,7 @@ fn send_webhook(cfg: &AlertCfg, subject: &str, alerts: &[Alert]) -> Result<(), S
                 }]
             })
         }
-        WebhookKind::Generic => json!({ "source": "CertSync IIS", "subject": subject, "alerts": alerts }),
+        WebhookKind::Generic => json!({ "source": "CertSync Manager", "subject": subject, "alerts": alerts }),
     };
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))

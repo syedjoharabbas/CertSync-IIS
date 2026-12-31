@@ -670,8 +670,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "certsync"
-version = "0.2.0"
+name = "certsync-manager"
+version = "0.3.0"
 dependencies = [
  "base64",
  "eframe",

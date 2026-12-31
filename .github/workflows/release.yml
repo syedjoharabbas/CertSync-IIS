@@ -32,9 +32,9 @@ jobs:
       - name: Package
         shell: pwsh
         run: |
-          $name = "CertSync-IIS-$env:GITHUB_REF_NAME-windows-x64"
+          $name = "CertSync-Manager-$env:GITHUB_REF_NAME-windows-x64"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item target/release/CertSyncIIS.exe, target/release/certsync.exe, README.md, LICENSE -Destination $name
+          Copy-Item target/release/CertSyncManager.exe, target/release/certsyncmgr.exe, README.md, LICENSE -Destination $name
           Compress-Archive -Path "$name/*" -DestinationPath "$name.zip"
           $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii "$name.zip.sha256"
@@ -46,4 +46,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create $env:GITHUB_REF_NAME "$env:ASSET.zip" "$env:ASSET.zip.sha256" `
-            --title "CertSync IIS $env:GITHUB_REF_NAME" --generate-notes --verify-tag
+            --title "CertSync Manager $env:GITHUB_REF_NAME" --generate-notes --verify-tag

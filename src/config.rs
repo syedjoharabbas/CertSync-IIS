@@ -402,10 +402,14 @@ impl Paths {
             }
             None => {
                 let base = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-                let dir = base.join("CertSync IIS");
+                let dir = base.join(DATA_DIR);
                 Self { config: dir.join("config.toml"), dir }
             }
         }
+    }
+    /// Where versions up to 0.2.0 kept the default data folder; None for a custom config path.
+    pub fn old_dir(&self) -> Option<PathBuf> {
+        (self.dir.file_name()? == DATA_DIR).then(|| self.dir.with_file_name("CertSync IIS"))
     }
     pub fn alerts(&self) -> PathBuf {
         self.dir.join("alerts.json")
@@ -430,7 +434,8 @@ impl Paths {
     }
 }
 
-const HEADER: &str = "# CertSync IIS configuration. Edit here or in the web UI (Settings tab).\n\
+const DATA_DIR: &str = "CertSync Manager";
+const HEADER: &str = "# CertSync Manager configuration. Edit here or in the web UI (Settings tab).\n\
 # Secrets (passwords, webhook URL, web token) are sealed with machine DPAPI on first load;\n\
 # you may type them in plain text and they will be encrypted automatically.\n\n";
 

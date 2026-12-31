@@ -116,12 +116,18 @@ pub enum ThemePref {
     Dark,
 }
 
-/// Per-user window preferences in %APPDATA%\CertSync IIS\ui.json.
+/// Per-user window preferences in %APPDATA%\CertSync Manager\ui.json.
 mod prefs {
     use serde_json::Value;
 
     fn path() -> Option<std::path::PathBuf> {
-        std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("CertSync IIS").join("ui.json"))
+        let base = std::path::PathBuf::from(std::env::var_os("APPDATA")?);
+        let path = base.join("CertSync Manager").join("ui.json");
+        let old = base.join("CertSync IIS").join("ui.json");
+        if !path.exists() && old.exists() && std::fs::create_dir_all(path.parent()?).is_ok() {
+            let _ = std::fs::copy(old, &path);
+        }
+        Some(path)
     }
 
     pub fn read() -> Value {
@@ -652,12 +658,12 @@ impl CertSyncApp {
         egui::ScrollArea::vertical().id_salt("nav").show(ui, |ui| {
             ui.add_space(20.0);
             if compact {
-                ui.vertical_centered(|ui| ui.label(theme::icon(icons::SHIELD, 20.0).color(accent())).on_hover_text("CertSync IIS"));
+                ui.vertical_centered(|ui| ui.label(theme::icon(icons::SHIELD, 20.0).color(accent())).on_hover_text("CertSync Manager"));
             } else {
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
                     ui.label(theme::icon(icons::SHIELD, 20.0).color(accent()));
-                    ui.label(theme::strong("CertSync IIS").size(16.0).color(ink()));
+                    ui.label(theme::strong("CertSync Manager").size(16.0).color(ink()));
                 });
             }
             ui.add_space(20.0);
@@ -824,7 +830,7 @@ impl CertSyncApp {
             Confirm::RemoveUpload(f) => ("Remove file", format!("Remove {f} from the inbox?"), "Remove"),
             Confirm::SwitchMode(Mode::Service) => (
                 "Run as a Windows service",
-                "CertSync will be installed as the Windows service \"CertSync IIS\" (automatic start) and keep monitoring when this window is closed. This window then connects to the service.".to_string(),
+                "CertSync will be installed as the Windows service \"CertSync Manager\" (automatic start) and keep monitoring when this window is closed. This window then connects to the service.".to_string(),
                 "Install service",
             ),
             Confirm::SwitchMode(Mode::Standalone) => (

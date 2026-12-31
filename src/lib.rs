@@ -20,5 +20,5 @@ pub mod util;
 pub mod web;
 
 /// Executable name of the command-line tool and service, next to the desktop app.
-pub const CLI_EXE: &str = "certsync.exe";
-pub const GUI_EXE: &str = "CertSyncIIS.exe";
+pub const CLI_EXE: &str = "certsyncmgr.exe";
+pub const GUI_EXE: &str = "CertSyncManager.exe";

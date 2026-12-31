@@ -137,7 +137,7 @@ impl Shell {
         let hint = if detail.contains("Permission denied (publickey") {
             " (the server did not accept the key; check the user name and authorized_keys, and that the key has no passphrase)"
         } else if detail.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
-            " (the host key changed; if that is expected, remove its line from %ProgramData%\\CertSync IIS\\ssh\\known_hosts)"
+            " (the host key changed; if that is expected, remove its line from %ProgramData%\\CertSync Manager\\ssh\\known_hosts)"
         } else if detail.contains("sudo") && detail.contains("password") {
             " (sudo needs a password; allow this user passwordless sudo or turn sudo off)"
         } else {

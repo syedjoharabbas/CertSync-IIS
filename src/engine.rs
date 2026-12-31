@@ -916,7 +916,7 @@ fn html_report(rows: &[CertRow], generated: i64) -> String {
         })
         .collect();
     format!(
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>CertSync IIS report</title><style>body{{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#1f2328}}table{{border-collapse:collapse;width:100%;font-size:13px}}td,th{{border-bottom:1px solid #d0d7de;padding:6px 8px;text-align:left}}th{{background:#f6f8fa}}</style></head><body><h2>CertSync IIS certificate report</h2><p>Generated {}</p><table><tr><th>Server / endpoint</th><th>Sites</th><th>Names</th><th>Issuer</th><th>Expires</th><th>Thumbprint</th></tr>{body}</table></body></html>",
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>CertSync Manager report</title><style>body{{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#1f2328}}table{{border-collapse:collapse;width:100%;font-size:13px}}td,th{{border-bottom:1px solid #d0d7de;padding:6px 8px;text-align:left}}th{{background:#f6f8fa}}</style></head><body><h2>CertSync Manager certificate report</h2><p>Generated {}</p><table><tr><th>Server / endpoint</th><th>Sites</th><th>Names</th><th>Issuer</th><th>Expires</th><th>Thumbprint</th></tr>{body}</table></body></html>",
         util::iso(generated)
     )
 }

@@ -19,7 +19,7 @@ function Get-CsServerHeader([string]$url, [int]$ms) {
     $req.KeepAlive = $false
     $req.Timeout = $ms
     $req.ReadWriteTimeout = $ms
-    $req.UserAgent = 'CertSync-IIS'
+    $req.UserAgent = 'CertSync-Manager'
     try { $resp = $req.GetResponse() }
     catch {
         $x = $_.Exception

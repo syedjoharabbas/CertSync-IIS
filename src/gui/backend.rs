@@ -19,7 +19,7 @@ pub enum Mode {
     Service,
 }
 
-/// The engine this window talks to. In standalone mode it owns a hidden `certsync.exe run` process
+/// The engine this window talks to. In standalone mode it owns a hidden `certsyncmgr.exe run` process
 /// inside a kill-on-close job, so the engine never outlives the window.
 pub struct Backend {
     pub mode: Mode,
@@ -116,6 +116,7 @@ fn start_child(paths: &Paths) -> Result<Backend, String> {
 /// Picks the mode from the machine: an installed service wins, otherwise a private engine is started.
 pub fn connect() -> Result<(Backend, Client), String> {
     let paths = Paths::resolve(None);
+    service::adopt_old_data(&paths)?;
     match service::query()? {
         Some(state) => {
             if state != ServiceState::Running {
@@ -127,7 +128,7 @@ pub fn connect() -> Result<(Backend, Client), String> {
         None => {
             if let Ok(c) = client(&paths)
                 && c.get::<UiState>("/api/state").is_ok() {
-                    // Another CertSync window or a manual `certsync run` already serves this machine.
+                    // Another CertSync window or a manual `certsyncmgr run` already serves this machine.
                     return Ok((Backend { mode: Mode::Standalone, child: None, job: std::ptr::null_mut() }, c));
                 }
             let b = start_child(&paths)?;
